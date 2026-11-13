@@ -2081,17 +2081,38 @@ B's current. This has not yet been tried on the 57D joints.
     \item \textbf{The gripper (\texttt{0x07}) did not answer} any scan this session.
 \end{itemize}
 
+\subsection{Upstream documentation checked}
+The official Arctos docs (\texttt{arctosrobotics.com/docs}) have no wrist, belt
+tension or differential troubleshooting. Their nearest entry, ``Planetary gearbox
+runs tight or binds'', blames oversized prints. It suggests reprinting at 99\%
+scale, running the gearbox in with a drill, greasing with vaseline or graphite
+after assembly, and checking planetary alignment against the assembly manual
+images. Its torque advice is ``maximum torque without motor being too hot to
+touch''. The docs give B's CAN ID as \texttt{07} in the Specifications table and
+\texttt{05} in the closed-loop wiring table; this arm uses \texttt{05}. For
+mechanical questions the docs point to the Arctos Discord.
+
 \subsection{Next steps}
 \begin{itemize}
-    \item With the belt off, turn the pulley and gearbox side by hand and find where
-    it binds. Anything stiff there is now purely mechanical.
-    \item Inspect for the previous entry's causes (stripped teeth, a loose hub or
-    grub screw, a gear off its pin) and add belt tension and pulley set screws.
-    \item Refit the belt and repeat the 5\textdegree{} moves against today's
-    bare-motor baseline of $+4.999$ / $-5.000$\textdegree{}.
-    \item Find out why the gripper is absent from the bus.
-    \item If continuous runs are to continue, put the speed-mode script in the
-    repository with a watchdog that does not depend on the host's disk.
+    \item \textbf{Confirm by eye that B's output follows the motor} on the refitted
+    belt. Run 10's accuracy is motor-side only.
+    \item \textbf{Smooth the cycle.} Replace the per-leg \texttt{joint\_move.py}
+    calls with one process that keeps the coils on and reverses straight away at
+    each end. Log position several times a second so the plot shows the real
+    motion rather than leg end points.
+    \item Record the belt state before every run.
+    \item Stop B with \texttt{0xF7} (\texttt{cansend can0 005\#F7FC}) rather than
+    the supply switch where possible, so the encoder survives and the halt can be
+    confirmed.
+    \item If more torque is needed: raise holding current from 50\% first. Raise
+    working current above 1600\,mA only after checking the motor's datasheet
+    rating, because B has overheated before.
+    \item Try the \texttt{0x00} read-back on the 57D joints, and add it to
+    \texttt{Arctos\_CAN\_Interface}.
+    \item Find out why the gripper (\texttt{0x07}) is absent from the bus.
+    \item Put the continuous-run and cycle scripts in the repository, with a
+    watchdog that does not depend on the host's disk.
+    \item Then the differential test: B and C together, co- and counter-rotated.
 \end{itemize}
 
 \newpage
