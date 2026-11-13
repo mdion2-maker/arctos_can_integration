@@ -7,6 +7,8 @@
 \usepackage{hyperref}
 \usepackage{listings}
 \usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
 
 % Define clean styling for code listings
 \definecolor{codegreen}{rgb}{0,0.6,0}
@@ -1781,6 +1783,315 @@ first, in September.
     \item Joint C has not had a motion test yet. Remember it is half a
     differential wrist, so driving it alone produces a blend of both wrist axes.
     \item Flex each harness while watching \texttt{0x34}, still outstanding.
+\end{itemize}
+
+\section{2026-10-30 (continued) --- Joint A at 90\textdegree{}, Joint C at 360\textdegree{}, and Joint B's gears are slipping}
+\label{sec:session-2026-10-30-slip}
+
+\subsection{Joint A: 90\textdegree{} under load}
+Commanded 90\textdegree{}, delivered \textbf{90.016\textdegree{}} --- 0.018\%
+error, steady at 3.13\textdegree{}/s throughout, endstops idle, no stall. A's
+longest move under load by six times, and it held the same accuracy as its
+bare-motor results.
+
+\subsection{Joint C: a full turn each way, and no back-driving}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+360\textdegree{} clockwise & $-359.995$\textdegree{} \\
+360\textdegree{} back      & $+359.995$\textdegree{} \\
+round-trip error & \textbf{1 count, 0.0003\textdegree{}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Both legs identical to three decimals across 67.82 motor revolutions each way.
+
+\textbf{Joint B's encoder stayed at exactly \texttt{raw = 0} throughout}, with
+B's coils off. So C's motion goes into the output rather than back-driving its
+idle differential partner --- a real possibility that needed checking, now ruled
+out across a full rotation in both directions.
+
+The gripper was exercised afterwards: \texttt{CMD\_OPEN} to 118\textdegree{},
+\texttt{CMD\_CLOSE} back to 103\textdegree{} with its back-off working, both
+acknowledged. It survived C's 720\textdegree{} of travel unaffected.
+
+\subsection{All coils off: the joints hold themselves}
+Disabling every joint's coils produced almost no movement --- the largest was Z
+at 0.020\textdegree{}, the rest one to five encoder counts. At ratios from 48:1
+to 150:1 the drivetrains are self-locking against the arm's weight at this pose,
+so the gravity-drop that \texttt{--leave-coils on} exists to prevent did not
+occur. \textbf{This is pose-dependent and should not be generalised} to a fully
+extended arm.
+
+\subsection{Joint B: the gears are slipping}
+B consumed most of the session and produced a long trail of wrong conclusions.
+The resolution came from the machine's owner, not from the data: \emph{the motor
+was moving but the gears were not}.
+
+\begin{caution}{This is the Joint Y failure mode, and it was already in this log}
+The encoder sits on the motor shaft, upstream of the reduction. Slipping gears
+produce a \emph{flawless} trace --- B's last hands-off test tracked
+3.53\textdegree{}/s against a commanded 3.54 and delivered ``20.006\textdegree{}
+of 20'' --- for an output going nowhere. Slip also \emph{unloads} the motor, so
+no stall, torque or position-error heuristic fires.
+
+Every symptom fits once this is assumed:
+\begin{itemize}
+    \item perfect encoder tracking --- the encoder reads the motor, which is fine
+    \item ``moves easily by hand'' --- the output is effectively disconnected
+    \item needs a hand to actually move --- the gears transmit no torque
+    \item 10.0 $\rightarrow$ 4.7 $\rightarrow$ 3.7 $\rightarrow$ 1.0\textdegree{}
+          --- progressively worse slip, not the heat it was attributed to
+\end{itemize}
+
+The warning is already recorded in this log from the Joint Y session, and it was
+walked past anyway in favour of phase connections, lubrication, thermal limits
+and stall-detector tuning. \textbf{When a joint's telemetry is immaculate and the
+expected physical consequence never arrives, suspect the coupling between motor
+and output before anything else.}
+\end{caution}
+
+\subsection{What was chased before getting there}
+Recorded so it is not repeated. Each was eliminated, and none was the cause:
+remap state, work mode, \texttt{En} active level both polarities, the
+\texttt{IN\_1} terminal, every driver on the bus watched at once, working
+current at 1200 and 1600\,mA, lubrication, stall-detector patience, and a
+thermal theory that survived two rounds of evidence before the owner's
+observation retired it.
+
+Two of those produced genuine tooling fixes, which stand regardless: the stall
+detector no longer fires during acceleration or deceleration ramps, and a stall
+now means \emph{unable to move} rather than \emph{moving slowly}.
+
+\begin{caution}{A hand on the joint invalidates the trace}
+Nine consecutive ``perfect'' 10\textdegree{} break-in cycles were recorded and
+briefly written up as proof that B's problem was thermal and solved by duty
+cycling. The owner was physically assisting the joint through each one.
+\textbf{State explicitly whether hands are on or off before reading any motion
+result}, and treat a result gathered during manual assistance as no result at
+all.
+\end{caution}
+
+\subsection{What to look for in B's gearbox}
+Nothing on the CAN side can distinguish these; it needs opening up.
+\begin{itemize}
+    \item \textbf{Stripped or rounded teeth} on the cycloidal gears. Most likely:
+    B was stalled dozens of times during this session and overheated once, and
+    printed gears shed teeth under repeated stall loading.
+    \item \textbf{A loose hub or grub screw} where a gear meets its shaft ---
+    identical symptoms, far easier fix.
+    \item \textbf{A gear walked off its pin} or a lost retaining feature.
+\end{itemize}
+
+\textbf{No further driving of B is worthwhile.} If teeth are already damaged,
+each additional stall cycle worsens them.
+
+\subsection{State of the arm}
+Five joints and the gripper are verified under load: X 0.04\textdegree{},
+Y 0.000\textdegree{}, Z 0.007\textdegree{}, A 0.002\textdegree{} (and
+90.016\textdegree{} on a 90\textdegree{} command), C 0.0003\textdegree{} (and a
+360\textdegree{} round trip). All six direction mappings confirmed, all four 42Ds
+remapped, all endstops verified, bus clean. \textbf{B is the only outstanding
+item, and it is mechanical.}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Open B's gearbox and inspect for the three causes above.
+    \item Drive B's two motors \emph{together} once repaired --- co-rotated and
+    counter-rotated --- since the differential wrist's real behaviour has never
+    been tested, and which combination produces which end-effector motion is
+    still unestablished.
+    \item Flex each harness while watching \texttt{0x34}, still outstanding.
+\end{itemize}
+
+\section{2026-11-13 --- Joint B driven continuously: it jammed on its old belt fit, ran clean with the belt off, and cycled cleanly once the belt was refitted}
+\label{sec:session-2026-11-13-b-continuous}
+
+B was driven against the previous entry's advice that no further driving was
+worthwhile, on the owner's request. The aim was continuous motion in one direction
+at constant speed, stopped on command.
+
+\subsection{Method}
+\texttt{joint\_move.py} only makes bounded moves, so a scratch script drove B in
+speed mode (\texttt{0xF6}) and polled \texttt{0x31} and \texttt{0x34} every
+$\sim$0.1\,s. It stopped with \texttt{0xF7} and then coils off on any of: an operator
+stop, an endstop edge, or a stall. A stall meant under 1\% of expected travel over a
+5\,s window, after an 8\,s grace period. The 5\,s window matches
+\texttt{--stall-window 5} from the previous entry and is long enough for B's
+$\sim$2.9\,s stick phase. Speed was 10 (0.885\textdegree{}/s at the joint), except
+where noted. The script is not in the repository.
+
+\subsection{The runs}
+Times are approximate. Every power cycle resets the encoder, so travel is measured
+from each run's own start. Raw values are not comparable across runs separated by a
+power cycle.
+
+\begin{center}
+\begin{tabular}{rllrrl}
+\toprule
+\# & Start & Dir & Belt & Travel & Ended by \\
+\midrule
+1 & 16:32 & CW  & unconfirmed & $+94.03$\textdegree{}  & operator stop \\
+2 & 16:42 & CW  & on          & $+4.27$\textdegree{}   & stall \\
+3 & 16:43 & CCW & on          & $-29.01$\textdegree{}  & stall \\
+4 & 16:46 & CCW & on          & $-0.06$\textdegree{}   & stall \\
+5 & 16:47 & CW  & on          & $+1.12$\textdegree{}   & stall \\
+6 & 16:50 & CW  & on          & $+0.67$\textdegree{}   & stall \\
+7 & 17:04 & CW  & off         & $+46.27$\textdegree{}  & operator stop \\
+8 & 17:12 & CW  & off         & $+172.97$\textdegree{} & operator stop \\
+9 & 17:17 & CCW & off         & $-46.70$\textdegree{}  & operator stop \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Run 8 went from speed 10 to speed 20 at $\sim$27\,s, which changed the slope from
+0.89 to 1.78\textdegree{}/s. On the bare motor, the speed held to within
+$\pm$0.12\textdegree{} per 5\,s interval in both directions and at both speeds.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[
+    width=\linewidth, height=8.5cm,
+    xlabel={Time into run (s)}, ylabel={Travel, motor side (\textdegree{})},
+    xmin=0, xmax=110, ymin=-55, ymax=180,
+    grid=major, grid style={gray!25},
+    legend pos=north west, legend cell align=left, legend style={font=\small},
+    every axis plot/.append style={thick, mark size=1.4pt},
+]
+\addplot[gray, dashed, mark=*] coordinates {(0,0) (5,4.5) (10,9.03) (15,13.49) (20,17.94) (25,22.43) (30,26.89) (35,31.44) (40,35.92) (45,40.34) (50,44.83) (55,49.26) (61,53.75) (66,58.21) (71,62.66) (76,67.22) (81,71.66) (86,76.17) (91,80.66) (96,85.03) (101,89.71) (103,94.03)};
+\addlegendentry{Run 1, belt unconfirmed}
+\addplot[cautionred, mark=x] coordinates {(0,0) (5,4.25) (10,4.27)};
+\addlegendentry{Runs 2--6, belt on (stalled)}
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,-0.34) (10,-8.89) (15,-13.41) (20,-17.86) (25,-22.31) (30,-26.81) (35,-29.01) (40,-29.01)};
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,-0.03) (10,-0.06)};
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,1.12) (10,1.12)};
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,0) (10,0.32) (15,0.67) (20,0.67)};
+\addplot[blue!70!black, mark=o] coordinates {(0,0) (5,4.59) (10,8.99) (15,13.45) (20,17.89) (25,22.38) (30,26.86) (35,31.26) (40,35.82) (45,40.36) (50,44.81) (52,46.27)};
+\addlegendentry{Runs 7--9, belt off}
+\addplot[blue!70!black, mark=o, forget plot] coordinates {(0,0) (5,4.41) (10,8.94) (15,13.48) (20,17.93) (25,22.39) (30,31.23) (35,40.1) (40,49.14) (45,58.08) (50,67.02) (56,76.04) (61,85.03) (66,93.96) (71,102.95) (76,111.89) (81,120.82) (86,129.84) (91,138.8) (96,147.8) (101,156.82) (106,165.83) (108,172.97)};
+\addplot[blue!70!black, mark=o, forget plot] coordinates {(0,0) (5,-4.5) (10,-9.03) (15,-13.58) (20,-18.05) (25,-22.52) (31,-27.07) (36,-31.51) (41,-35.98) (46,-40.41) (51,-44.91) (53,-46.7)};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+
+Points are the script's 5\,s progress samples, plus the start and the final reading.
+The final point's time is estimated: last sample $+5$\,s for a stall, $+2$\,s for an
+operator stop.
+
+\subsection{What it shows}
+\begin{itemize}
+    \item \textbf{B's motor, encoder and driver are healthy.} With the belt off, B
+    ran 173\textdegree{} clockwise and 46.7\textdegree{} counter-clockwise with no
+    stick, no surge and no stall. Two 5\textdegree{} \texttt{joint\_move.py} moves
+    delivered $+4.999$\textdegree{} and $-5.000$\textdegree{}, and the round trip
+    closed to 37 counts (0.012\textdegree{}), including coils-off drift.
+    \item \textbf{The jam is in the drivetrain past the motor:} the belt, its
+    pulleys, or the gearbox. With the belt on, B stalled in both directions within
+    about a degree of the same spot (runs 4--6), including in the direction it had
+    just run freely. Neither stall is the end of travel.
+    \item \textbf{Run 3 decelerated into its stall}, with 2.2\textdegree{} in its last
+    5\,s against 4.5 before. That is binding, not a dead stop. It also showed the
+    familiar stick-slip at its start: $-0.34$\textdegree{} in 5\,s, then a surge of
+    $\sim$1.7\textdegree{}/s to catch up.
+    \item \textbf{After each belt-on stall, B sprang back} 1.6--2.6\textdegree{}
+    once the coils were released, so the drivetrain was being wound up against
+    something.
+\end{itemize}
+
+\begin{caution}{Belt state for each run is partly inferred}
+The owner reported removing the belt only after run 8. Runs 2--6 are marked
+\emph{belt on} because a bare motor cannot stall the way they did. Runs 7--9 are
+marked \emph{belt off} because they behave exactly like the bare-motor test
+sequence that followed. So the belt most likely came off between run 6 (16:50) and
+run 7 (17:04). That window also contains a 343{,}000-count jump in B's encoder while
+it was released, $\sim$111\textdegree{} of joint-equivalent motion that nothing on
+the bus commanded. Run 1's belt state is not confirmed. If the belt was on,
+94\textdegree{} of free motor-side travel is far beyond B's $\sim$37\textdegree{}
+calibrated range, so the output either slipped or did not follow. \textbf{Record the
+belt state before each run next time.}
+\end{caution}
+
+\subsection{Run 10: belt refitted, a 20\textdegree{} cycle}
+With the belt back on, B was cycled 20\textdegree{} clockwise and 20\textdegree{}
+back until stopped. Each leg was a separate \texttt{joint\_move.py} call at speed 10
+with \texttt{--stall-window 5} and \texttt{--leave-coils on}.
+
+\begin{center}
+\begin{tabular}{rlrrl}
+\toprule
+Leg & Dir & Delivered & Raw at end & Finished \\
+\midrule
+1 & CW  & $+19.994$\textdegree{} & 61713 & 17:25:36 \\
+2 & CCW & $-19.998$\textdegree{} & $-13$ & 17:26:02 \\
+3 & CW  & $+19.999$\textdegree{} & 61713 & 17:26:27 \\
+4 & CCW & $-19.994$\textdegree{} & 0     & 17:26:51 \\
+5 & CW  & $+19.994$\textdegree{} & 61714 & 17:27:15 \\
+6 & CCW & \multicolumn{2}{l}{$-17.73$\textdegree{} at 20\,s, then power off} & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All five completed legs landed within 0.006\textdegree{} of target. The two end
+points repeated to within 13 counts (0.004\textdegree{}), with no stall, no crawl and
+no endstop trip. Leg 6 tracked normally (0.89\textdegree{}/s) until the owner
+switched the supply off. \textbf{So with the belt refitted, B moves under load in
+both directions}, where runs 2--6 jammed within a degree. That puts the earlier
+jam in the belt's previous fit, not in the gearbox. The output's motion was not
+confirmed by eye in this log, so slip is not ruled out.
+
+The legs took 24--26\,s each, against 22.6\,s of travel at 0.885\textdegree{}/s.
+The $\sim$2--3\,s difference is a stop at each end: each leg starts a fresh process,
+re-enables the coils, waits 0.3\,s, ramps up, ramps down, and confirms arrival
+before the next leg can start. The motion is therefore stop--start rather than a
+continuous reversal.
+
+B's driver settings were read back over CAN the same session (see the read-back
+note below): \texttt{SR\_vFOC}, 1600\,mA working current, 50\% holding current,
+16 microsteps, remap on.
+
+\begin{caution}{Driver settings can be read back after all}
+Earlier entries and \texttt{Arctos\_CAN\_Interface} state that \texttt{0x83}
+(current) and \texttt{0x9E} (remap) have no read-back. On B's 42D, sending
+\texttt{0x00} followed by a setting's code returns its value with a valid checksum:
+\texttt{00 82} $\rightarrow$ \texttt{82 05}, \texttt{00 83} $\rightarrow$
+\texttt{83 06 40} (1600\,mA, big-endian), \texttt{00 9B} $\rightarrow$
+\texttt{9B 04}, \texttt{00 84} $\rightarrow$ \texttt{84 10}, and \texttt{00 9E}
+$\rightarrow$ \texttt{9E 01}. For example, \texttt{cansend can0 005\#008388} reads
+B's current. This has not yet been tried on the 57D joints.
+\end{caution}
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Five more full-current stalls} on a joint already suspected of
+    tooth damage (runs 2--6). Each lasted 5--8\,s before the stall rule fired. Each
+    retry after the first was made on request, against advice.
+    \item \textbf{Supervision was lost once, for an unknown period.} The host's
+    \texttt{/tmp} volume filled up during a restart of the clockwise run. The
+    monitoring script died, and no command output was readable, so it could not be
+    confirmed whether B was still turning in speed mode with no stall or endstop
+    watch. A blind \texttt{0xF7} was sent. The drivers were next seen
+    power-cycled, so the run's extent is unknown. Speed mode runs until told
+    otherwise: \textbf{a dead monitor means an unguarded joint.}
+    \item \textbf{The whole bus went silent several times}, all six drivers at once
+    with \texttt{can0} healthy and no bus errors. The owner confirmed these were
+    the 24\,V supply being switched off, used as the stop. That is not a supply
+    fault. But it means B's halt and coil state cannot be confirmed over CAN after
+    such a stop, and every power cycle resets the encoder.
+    \item \textbf{The gripper (\texttt{0x07}) did not answer} any scan this session.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item With the belt off, turn the pulley and gearbox side by hand and find where
+    it binds. Anything stiff there is now purely mechanical.
+    \item Inspect for the previous entry's causes (stripped teeth, a loose hub or
+    grub screw, a gear off its pin) and add belt tension and pulley set screws.
+    \item Refit the belt and repeat the 5\textdegree{} moves against today's
+    bare-motor baseline of $+4.999$ / $-5.000$\textdegree{}.
+    \item Find out why the gripper is absent from the bus.
+    \item If continuous runs are to continue, put the speed-mode script in the
+    repository with a watchdog that does not depend on the host's disk.
 \end{itemize}
 
 \newpage
