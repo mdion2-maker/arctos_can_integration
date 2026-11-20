@@ -2115,6 +2115,146 @@ mechanical questions the docs point to the Arctos Discord.
     \item Then the differential test: B and C together, co- and counter-rotated.
 \end{itemize}
 
+\section{2026-11-20 --- Joint C: binds within a few degrees with the belt on; with the belt off, stick-slip locked to exactly 0.8 motor revolutions points into its gearbox}
+\label{sec:session-2026-11-20-c}
+
+\subsection{Joint B, briefly}
+After power-up, B answered at \texttt{0x05} (encoder at zero, both inputs high,
+no bus errors). Two \texttt{joint\_move.py} legs at speed 25, belt on as refitted
+on 2026-11-13, delivered $+20.004$\textdegree{} and $-20.003$\textdegree{} and
+closed to 3 counts. B's belt-refit result holds. Each leg was still a separate
+process, so the reversal still pauses.
+
+\subsection{Joint C with the belt on}
+C answered at \texttt{0x06} (encoder at zero, both inputs high, enabled). Three
+20\textdegree{} CW/CCW pairs with \texttt{joint\_move.py} at speed 25, the belt
+confirmed on by the owner:
+
+\begin{center}
+\begin{tabular}{rlrrl}
+\toprule
+Run & Dir & Commanded & Delivered & Ended by \\
+\midrule
+1 & CW  & 20\textdegree{} & 0.84\textdegree{} & stall at 4.0\,s \\
+1 & CCW & 20\textdegree{} & 2.93\textdegree{} & crawl, then stall at 6.4\,s \\
+2 & CW  & 20\textdegree{} & 0.27\textdegree{} & stall at 4.0\,s (0 counts in 1.5\,s) \\
+2 & CCW & 20\textdegree{} & 2.62\textdegree{} & crawl, then stall at 6.6\,s \\
+3 & CW  & 20\textdegree{} & 1.92\textdegree{} & stall at 4.0\,s (0 counts in 1.5\,s) \\
+3 & CCW & 20\textdegree{} & 7.16\textdegree{} & crawl, then stall at 9.0\,s \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+No endstop tripped. The power stayed on throughout, so raw counts are comparable
+across runs. The CCW stall of runs 1 and 3 landed at the same encoder count
+(raw 6440 and 6469). C was moved by hand between runs 1 and 2, which is why the
+CW stalls land in different places. ``Delivered'' is motor-side travel through
+67.82:1.
+
+\subsection{Joint C with the belt off}
+\texttt{joint\_move.py} at speed 10 delivered the full 20\textdegree{} CW with
+steady 5\,s progress samples. The CCW leg was stopped about 8.8\textdegree{} in
+for diagnostics (see Incidents). The owner then reported seeing C stall, which the
+5\,s progress samples had not shown. So a new script,
+\texttt{joint\_dense\_cycle.py}, ran every further test in one process with the
+coils on throughout. It polled \texttt{0x31} and \texttt{0x39} at
+$\sim$150--180\,Hz and logged every sample to CSV.
+\texttt{joint\_hitch\_period.py} then analysed the logs. Both scripts are now in
+the package, and the logs are in \texttt{docs/data/2026-11-20\_joint\_c/}.
+
+\begin{center}
+\begin{tabular}{llrrl}
+\toprule
+Log & Run & Speed & Legs & Result \\
+\midrule
+\texttt{c\_beltoff\_s10}     & 20\textdegree{} CW, CCW     & 10 & 2  & both $\pm$20.02\textdegree{}, 22.5\,s \\
+\texttt{c\_beltoff\_s25\_x10} & 10 cycles of 20\textdegree{} & 25 & 20 & all within 0.03\textdegree{}, 9.0\,s each \\
+\texttt{c\_beltoff\_s25\_360} & 360\textdegree{} CW, CCW    & 25 & 2  & $-359.998$, $+359.999$\textdegree{}, 162\,s each \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+No run stalled, but every run hitched. At speed 10 the raw samples show
+stick-slip:
+\begin{enumerate}
+    \item The motor slows and the shaft error drifts to about $-430$.
+    \item It breaks loose, 175 counts in 4\,ms, and overshoots to $+779$.
+    \item It then sits \emph{dead still} for $\sim$110\,ms while the command
+    catches up, with the error falling linearly.
+    \item Then the cycle repeats.
+\end{enumerate}
+At speed 25 the hitches are shallower (100\,ms rate falls to 20--48\% of cruise
+rather than to zero), which looks like momentum carrying the rotor through rather
+than the fault going away.
+
+\subsection{The hitches follow a fixed period of 0.8 motor revolutions}
+Over the 360\textdegree{} run (94 dips CW, 110 CCW), the dips phase-lock to a
+period of exactly \textbf{0.8000 motor revolutions} (288 motor degrees). The phase
+lock is 0.90 CW and 0.89 CCW, where 1.0 is perfectly periodic. The next-best
+candidates are its harmonics, 0.4 and 0.2. The 10-cycle run gives 0.8005 (lock
+0.92), and the speed-10 run's dips are spaced the same way. The worst dips repeat
+every 12.0 motor revolutions (63.7\textdegree{} of joint travel) and always land at
+the same motor angle: 253.8\textdegree{} CW, 265\textdegree{} CCW, each within
+0.3\textdegree{}.
+
+\begin{itemize}
+    \item \textbf{Not encoder calibration or the motor.} Those would lock to one
+    motor revolution, or to an electrical cycle (1/50 rev), not 0.8.
+    \item \textbf{Not the belt}, which was off.
+    \item \textbf{Not speed}: the same period at speeds 10 and 25.
+    \item \textbf{A part turning 1.25$\times$ as fast as the motor, catching once
+    per turn}, i.e.\ in C's gearbox, upstream of the belt. Possible causes: a
+    damaged or misplaced tooth, debris, or a gear off its seat. A single defect on
+    a 0.8-rev part returns to the same motor angle every 4 motor revs. The 12-rev
+    beat therefore suggests a second rotating part with a longer period lining up
+    with it. That is inference, not checked.
+\end{itemize}
+The same gearbox catch is the likeliest cause of the belt-on stalls, where the belt
+adds load. That is also not yet confirmed. It matches the standing advice from B
+(Section~\ref{sec:session-2026-11-13-b-continuous} and
+\texttt{Arctos\_CAN\_Interface}): a repeatable stop angle is mechanical, so open
+the gearbox.
+
+\subsection{Driver read-back}
+Read with \texttt{0x00 <code>} as on B: \texttt{SR\_vFOC}, \textbf{1200\,mA}, 50\%
+holding current, 16 microsteps, stall protection off, remap on. Status after the
+stop showed coils off, no protection flag, a small shaft error, and both inputs
+high. 1200\,mA is the motor's documented rating. B runs 1600\,mA and has run hot,
+so raising C's current would mask the catch, not fix it.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Three belt-on stalls at full current on request}, 4--9\,s each
+    before the stall rule fired, after the first one had already shown the bind.
+    \item \textbf{A stop was sent late.} When the owner asked to stop mid-leg, the
+    first stop command used \texttt{pkill -f "joint\_move.py c"}. That pattern
+    also matched the shell running it, which died before sending \texttt{0xF7}.
+    Killing the script does not cancel an in-flight move. C kept turning (about
+    8.8\textdegree{} CCW, belt off) for a few seconds until a second attempt sent
+    \texttt{0xF7} and \texttt{0xF3 00}, both acknowledged. \textbf{Send
+    \texttt{0xF7} first, then kill the process, and never with a pattern that
+    appears in your own command line.}
+    \item \textbf{The live hitch detector understated the problem.} Averaging over
+    150\,ms, it reported ``slowdowns to 15--29\%'' at speed 10 where the raw
+    samples showed $\sim$100\,ms dead stops. Read the raw CSV, or run
+    \texttt{joint\_hitch\_period.py}, before concluding a run was smooth.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item \textbf{Open C's gearbox.} Look for a gear turning five times for every
+    four motor turns, and check it for a damaged tooth, debris, or a gear off its
+    seat. Turn the motor slowly by hand through one turn with the coils off to
+    feel for the catch.
+    \item After repair, rerun \texttt{joint\_dense\_cycle.py --speed 25 --deg 360}
+    belt off and compare with \texttt{c\_beltoff\_s25\_360}. The 0.8-rev lock
+    should be gone. Then rerun belt on.
+    \item Use \texttt{joint\_dense\_cycle.py} for B's smooth single-process cycle
+    (\texttt{--id 0x05 --cw-byte 0x00}). It keeps the coils on, but still pauses
+    0.5\,s at each reversal.
+    \item Then the differential test: B and C together.
+\end{itemize}
+
 \newpage
 \appendix
 \section*{Appendices --- standing reference}

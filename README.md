@@ -24,8 +24,8 @@ upstream `ros2_arctos` repository — everything here is built on top of it.
 | **Y** | 57D | 150:1 | two | ✅ 0.00° | Gears slip above speed 25; 158.24° envelope |
 | **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope |
 | **A** | 42D | 48:1 | two, remapped | ✅ 0.002° | First tested under load 2026-10-30 |
-| **B** | 42D | 67.82:1 | two, remapped | ⚠️ stick-slip | Jams ~2.9 s then breaks free; needs `--stall-window 5` |
-| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ untested | Differential wrist with B |
+| **B** | 42D | 67.82:1 | two, remapped | ✅ 0.004° | Old jam was the belt fit; refitted 2026-11-13, 20° round trip clean 2026-11-20 |
+| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Stalls within 3–7° belt on; belt off, stick-slip every 0.8 motor rev → gearbox (2026-11-20) |
 | **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118° |
 
 Motion figures are round-trip return error over a 30° cycle under real load.
