@@ -2115,7 +2115,7 @@ mechanical questions the docs point to the Arctos Discord.
     \item Then the differential test: B and C together, co- and counter-rotated.
 \end{itemize}
 
-\section{2026-11-20 --- Joint C: binds within a few degrees with the belt on; with the belt off, stick-slip locked to exactly 0.8 motor revolutions points into its gearbox}
+\section{2026-11-20 --- Joint C: binds with the belt on, stick-slip locked to 0.8 motor revolutions with it off; the wrist driven as a differential for the first time}
 \label{sec:session-2026-11-20-c}
 
 \subsection{Joint B, briefly}
@@ -2253,6 +2253,187 @@ so raising C's current would mask the catch, not fix it.
     (\texttt{--id 0x05 --cw-byte 0x00}). It keeps the coils on, but still pauses
     0.5\,s at each reversal.
     \item Then the differential test: B and C together.
+\end{itemize}
+
+\subsection{Afternoon: C belt on, a hard stop, the gearbox opened, and the wrist driven as a differential}
+\label{sec:session-2026-11-20-afternoon}
+
+Every run below used \texttt{joint\_dense\_cycle.py} (C alone) or the new
+\texttt{joint\_pair\_move.py} (B and C together). Raw encoder values are comparable
+within one power session only. The supply was cycled twice: once before the
+gearbox was opened, and once after the adapter dropout below. All logs are in
+\texttt{docs/data/2026-11-20\_joint\_c/}, under the names given.
+
+\subsubsection{Belt on, before the gearbox was opened}
+\begin{center}
+\begin{tabular}{llp{8.2cm}}
+\toprule
+Log & Run & Result \\
+\midrule
+\texttt{c\_belton\_s25\_x2}  & 2$\times$20\textdegree{}, speed 25 & CW $-19.966$\textdegree{} clean; CCW dead stop at $+10.04$\textdegree{} (shaft error past 44{,}000) \\
+\texttt{c\_belton\_s25\_40}  & 2$\times$40\textdegree{}, speed 25 & all four legs complete; both CCW legs near-stopped at $+23.09$/$+23.10$\textdegree{} for 1.5\,s and 0.5\,s \\
+\texttt{c\_belton\_s40\_360} & 360\textdegree{}, speed 40 & CW ran clean to $-104.42$\textdegree{}, then full speed to zero in $<$0.25\,s \\
+\texttt{c\_backoff}         & 10\textdegree{} CCW, speed 10 & jammed at $+2.57$\textdegree{} \\
+\bottomrule
+\end{tabular}
+\end{center}
+The speed-40 stop came with no slowdown first, and C sprang back only 43 counts once
+the coils were released. B's belt-fit jams on 2026-11-13 sprang back
+1.6--2.6\textdegree{}. Both the CW stop and the back-off jam blocked, so C was
+trapped in a 2.6\textdegree{} gap. Then the bus went silent (supply off). After
+power-up, the same back-off delivered the full $+9.998$\textdegree{}
+(\texttt{c\_backoff3}), with 41--56\,ms stick-slip catches.
+
+\subsubsection{Gearbox partly opened by the owner}
+The owner partly took C's gearbox apart to look for the fault. What was found or
+changed was not recorded in this session. Two 360\textdegree{} runs at speed 40
+followed:
+\begin{itemize}
+    \item \texttt{c\_open\_s40\_360}: clean to $-48.83$\textdegree{}, then stopped
+    on request.
+    \item \texttt{c\_open2\_s40\_360}: \textbf{the CAN adapter disappeared from the
+    host at 13:18:08} (\texttt{can0} gone, no
+    \texttt{/dev/serial/by-id} entry). C was at $-141.6$\textdegree{}, 39.9\,s into
+    a 360\textdegree{} bounded move, at speed 40. The script's \texttt{0xF7} failed
+    with \emph{No such device}. The driver carries on with a bounded move by
+    itself, stall protection is off, and \texttt{sudo} needed a password, so there
+    was no way to stop C from the host. The owner cut the supply. How far C went
+    unwatched, and whether it struck anything, is unknown. The likely cause is the
+    adapter's USB being unplugged or reset by the moving arm or its cables; not
+    confirmed.
+\end{itemize}
+After the bus was brought back up, C ran 10\textdegree{} and 40\textdegree{} each
+way at speed 30 (\texttt{c\_s30\_10}, \texttt{c\_s30\_40}) with no stall and no dip
+below 30\% of cruise. The belt state for these two runs was not stated, though the
+next request said the belt was ``now on'', suggesting it was off for them. The
+0.8-motor-rev catch was still present but milder: phase lock 0.94 CW and 0.99 CCW,
+worst dips 44--45\% of cruise against $\sim$20\% before, and 7--8 dips per
+40\textdegree{}.
+
+\subsubsection{All joints and the gripper}
+Every node answered (positions zero after power-up, no endstop low, no protection
+flag, zero bus errors). Each joint then made a 10\textdegree{} round trip with
+\texttt{joint\_move.py} at speed 25:
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+Joint & CW & CCW & Return error \\
+\midrule
+X & $-10.050$\textdegree{} & $+10.052$\textdegree{} & 0 counts \\
+Y & $+9.999$\textdegree{}  & $-9.999$\textdegree{}  & 6 counts (0.001\textdegree{}) \\
+Z & $-9.997$\textdegree{}  & $+10.004$\textdegree{} & 47 counts (0.007\textdegree{}) \\
+A & $+10.000$\textdegree{} & $-10.004$\textdegree{} & 10 counts (0.005\textdegree{}) \\
+B & $+9.997$\textdegree{}  & $-9.997$\textdegree{}  & 4 counts (0.001\textdegree{}) \\
+C & $-10.000$\textdegree{} & $+10.000$\textdegree{} & 1 count \\
+\bottomrule
+\end{tabular}
+\end{center}
+These are motor-side figures. The output motion was not confirmed joint by joint.
+
+\textbf{Gripper (\texttt{0x07}).} The sequence open (118) $\to$ set 110 $\to$
+close (100, resting at 103) $\to$ set 104 was acknowledged with the right angle at
+each step, and 100/100 queries were answered. That rules out the stall brownout
+seen when the servo was driven onto its stop. \textbf{The owner did not see the
+jaws close.} The firmware's close is 10\textdegree{} short of the 90\textdegree{}
+mechanical stop by design (commit \texttt{f55b983}), so ``closed'' may simply
+look open. A second test, open to 118 and then \texttt{set 100}, held at 100 with
+20/20 replies. Whether the jaws visibly moved then was not reported, and the reply
+is the commanded angle, not a measurement. Closing further needs a reflash. 93 is
+the lowest closed limit measured to keep the node on the bus.
+
+\subsubsection{Belt on again: C trapped between two jams}
+\begin{center}
+\begin{tabular}{llp{7.6cm}}
+\toprule
+Log & Run & Result \\
+\midrule
+\texttt{c\_belton2\_s30\_10} & 10\textdegree{}, speed 30 & CW clean; CCW dead stop at $+9.16$\textdegree{} (raw $-2600$) \\
+\texttt{c\_belton2\_s30\_40} & 40\textdegree{}, speed 30 & CW clean; CCW dead stop at $+5.35$\textdegree{} (raw $-109{,}726$) \\
+\texttt{c\_indiv\_ccw10}     & 10\textdegree{} CCW, speed 10 & jam at $+4.00$\textdegree{} \\
+\texttt{c\_belton\_s25\_10\_late} & 10\textdegree{} CW, speed 25 & jam at $-3.95$\textdegree{}, raw $\approx -133{,}036$ \\
+\texttt{c\_belton3\_s30\_10}  & 10\textdegree{} CW, speed 30 & $-0.056$\textdegree{}: already at the CW jam \\
+\texttt{c\_belton3\_s30\_10b} & 10\textdegree{} CCW, speed 30 & jam at $+3.62$\textdegree{}, raw $\approx -121{,}700$ \\
+\texttt{c\_late\_s30\_40}     & 40\textdegree{} CW, speed 30 & jam at $-8.57$\textdegree{}, raw $\approx -133{,}057$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The 10\textdegree{} speed-30 dead stops came from full speed (67--127\% of cruise up
+to the last 0.2\,s). In this power session the two jams behave differently:
+\begin{itemize}
+    \item \textbf{CW: a fixed motor position.} Raw $-133{,}036$ to $-133{,}099$ on
+    every hit (within $\sim$0.02\textdegree{} of joint travel), under power, at
+    speeds 10--30, with or without B moving.
+    \item \textbf{CCW: varies, and gives way by hand.} Raw $\approx -121{,}700$ to
+    $-120{,}500$, about 4\textdegree{} from the CW jam. Before the last run the
+    owner turned C 4.9\textdegree{} CCW by hand with the coils off, from $-121{,}701$
+    to $-106{,}611$, straight through it.
+\end{itemize}
+\textbf{One run was first reported as belt off and was in fact belt on}
+(\texttt{c\_belton\_s25\_10\_late}, renamed from \texttt{c\_beltoff\_late\_10}).
+A conclusion drawn from it, that the CW jam is in the gearbox, was withdrawn.
+Whether the jams are in the gearbox or downstream is \textbf{still open}.
+
+\subsubsection{The differential wrist, driven for the first time}
+B and C were driven together with \texttt{joint\_pair\_move.py}. All moves were at
+speed 25 for the first two runs and speed 10 thereafter, with the belt on:
+\begin{center}\small
+\begin{tabular}{lllll}
+\toprule
+Log & Command & Encoders & Delivered (C / B) & Gripper, by eye \\
+\midrule
+\texttt{bc\_pair\_40}     & C cw 40, B ccw 40 & same sign & $-7.52$ / $-15.02$ (C stalled) & rolled CCW \\
+\texttt{bc\_pair\_40\_2}  & C cw 40, B ccw 40 & same sign & $-0.06$ / $-6.74$ (C stalled) & --- \\
+\texttt{bc\_pitch\_3}     & C cw 3, B cw 3    & opposite  & $-2.956$ / $+3.009$ & not reported \\
+\texttt{bc\_roll\_cw\_3}  & C ccw 3, B cw 3   & same sign & $+2.998$ / $+3.004$ & \textbf{rolled CW} \\
+\texttt{bc\_roll\_ccw\_3} & C cw 3, B ccw 3   & same sign & $-3.009$ / $-3.004$ & \textbf{rolled CCW} \\
+\texttt{bc\_both\_ccw\_3} & C ccw 3, B ccw 3  & opposite  & $+2.989$ / $-3.010$ & not reported \\
+\texttt{bc\_both\_ccw\_30} & C ccw 30, B ccw 30 & opposite & $+0.11$ / $-1.12$ (lag abort) & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Mapping.} The joint names (each set by eye per joint) and the motors'
+actual directions differ, because B's and C's clockwise bytes are opposite.
+\begin{itemize}
+    \item \textbf{Motors turning the same way is roll.} C cw + B ccw rolls the
+    gripper counter-clockwise, and C ccw + B cw rolls it clockwise. Confirmed by
+    eye both ways, and the 3\textdegree{} pair returned within 5 and 18 counts.
+    \item \textbf{Motors opposed should be pitch} (C cw + B cw, and its reverse).
+    The two 3\textdegree{} moves ran in step and undid each other, but the
+    direction (up or down) was not reported.
+\end{itemize}
+The first two pair runs exposed a gap. The stall rule waits 3\,s, so B ran on alone
+for up to $\sim$8\textdegree{} while C was jammed, driving the wrist through motion
+nobody commanded. A \texttt{--max-lag} abort (default 1\textdegree{} of joint
+progress) was added. It fired as intended on \texttt{bc\_both\_ccw\_30} after
+1.23\,s, with B 1.1\textdegree{} ahead.
+
+\subsubsection{Afternoon incidents}
+\begin{itemize}
+    \item \textbf{Unsupervised motion after the adapter dropout}, above. A bounded
+    move that has been sent cannot be recalled without the bus. Long moves at speed
+    are exposed to this. A watchdog would not help, because it would also need the
+    bus.
+    \item \textbf{Many full-current stalls on C}, more than a dozen, mostly on
+    request after the jams had been located.
+    \item \textbf{A test sequence did not halt after a stall.} The 10\textdegree{}
+    and 40\textdegree{} speed-30 runs were chained in one shell loop whose stop
+    check was faulty, so the 40\textdegree{} run started after the 10\textdegree{}
+    run had jammed.
+\end{itemize}
+
+\subsubsection{Next steps}
+\begin{itemize}
+    \item \textbf{Locate C's jams.} With the belt truly off, run 10\textdegree{}
+    each way. Stopping again at raw $\approx -133{,}050$ (same power session) means
+    the gearbox or motor; running free means the belt, pulley or wrist. Also push
+    through the CW jam by hand while streaming \texttt{0x31}.
+    \item Record what was found and changed when the gearbox was opened.
+    \item Report the pitch direction for C cw + B cw.
+    \item Gripper: confirm by eye whether the jaws move at all. If they do, reflash
+    with \texttt{CLOSED\_LIMIT} 93, or give the servo its own 5\,V supply.
+    \item Secure the CANable's USB cable away from the arm's sweep.
+    \item Keep wrist moves to C's free gap until it is fixed, and always use
+    \texttt{joint\_pair\_move.py}, never two separate commands.
 \end{itemize}
 
 \newpage

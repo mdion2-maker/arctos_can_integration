@@ -25,7 +25,7 @@ upstream `ros2_arctos` repository — everything here is built on top of it.
 | **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope |
 | **A** | 42D | 48:1 | two, remapped | ✅ 0.002° | First tested under load 2026-10-30 |
 | **B** | 42D | 67.82:1 | two, remapped | ✅ 0.004° | Old jam was the belt fit; refitted 2026-11-13, 20° round trip clean 2026-11-20 |
-| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Stalls within 3–7° belt on; belt off, stick-slip every 0.8 motor rev → gearbox (2026-11-20) |
+| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Belt on: trapped ~4° between a fixed CW jam and a CCW one that yields by hand. Belt off: stick-slip every 0.8 motor rev. Wrist roll mapped (2026-11-20 log) |
 | **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118° |
 
 Motion figures are round-trip return error over a 30° cycle under real load.
@@ -213,6 +213,9 @@ All in `ros2_package/arctos_can_control/arctos_can_control/`.
 | `joint_move.py` | Move one joint: joint, direction, distance. Endstop + stall aborts. |
 | `joint_calibrate.py` | Endstop-to-endstop travel, both ends at one speed. |
 | `joint_roundtrip.py` | Out-and-back across joints; reports return error. |
+| `joint_pair_move.py` | Two joints at once (the B/C wrist), shared stall/endstop/lag aborts. |
+| `joint_dense_cycle.py` | One-process CW/CCW cycle logging ~170 Hz to CSV. |
+| `joint_hitch_period.py` | Finds speed dips in that CSV and the rotation period they lock to. |
 
 **Endstops**
 
