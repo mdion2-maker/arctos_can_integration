@@ -2436,6 +2436,166 @@ progress) was added. It fired as intended on \texttt{bc\_both\_ccw\_30} after
     \texttt{joint\_pair\_move.py}, never two separate commands.
 \end{itemize}
 
+\section{2026-12-04 --- Full motor check, X/Y/Z homed, C's CCW wall located, B's belt tightened}
+\label{sec:session-2026-12-04}
+One power session throughout (the encoders never reset), so raw values in this
+section are comparable with each other. Wrist logs are in
+\texttt{docs/data/2026-12-04\_wrist/}. The owner reported nothing notable inside
+C's gearbox from the 11-20 opening. C's belt was on all session.
+
+\subsection{Motor check: all six clean}
+\texttt{can\_id\_scan.py} found exactly 0x01--0x06, all at raw 0.
+\texttt{joint\_reliability\_test.py} (100 samples each): 100\% response, zero
+checksum failures, 0--1 count jitter at rest, mean latency 2.6--4.5\,ms. Every
+driver read enable \texttt{01}, protection \texttt{00} and position error 0 (X:
+$-1$). Resting IO was \texttt{0x0F} on X/Y and \texttt{0x03} on Z/A/B/C. That
+pattern is consistent with remap still on for all four 42Ds, and the \texttt{00 9E}
+read-back confirmed it on B and C.
+
+Each joint then did an out-and-back move at speed 25 (wrist at 15), with coils left
+on:
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Joint} & \textbf{Move} & \textbf{Out / back} & \textbf{Return} \\ \midrule
+X & 5\textdegree{} & $-4.984$ / $+4.980$ & raw 0 \\
+Y & 5\textdegree{} & $+4.999$ / $-4.999$ & raw $-1$ \\
+Z & 5\textdegree{} & $-4.997$ / $+5.007$ & raw 65 \\
+A & 5\textdegree{} & $+4.996$ / $-4.999$ & raw $-7$ \\
+Wrist roll (C cw, B ccw) & 2\textdegree{} & clean & C $+38$, B $-1$ \\
+Wrist tilt (C cw, B cw) & 2\textdegree{} & clean & C $+46$, B $-3$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The owner thinks C cw + B cw also turns the wrist rather than tilting it. This is
+unconfirmed; check it again by eye.
+
+\subsection{Homing: X, Y and Z done, A abandoned, B and C not attempted}
+The method was the documented one: a clockwise software search with
+\texttt{joint\_move.py}'s endstop abort, step clear of the zone, then
+\texttt{0x92} (each replied \texttt{92 01}).
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Joint} & \textbf{Trigger} & \textbf{Clearance} & \textbf{After 0x92} \\ \midrule
+X & \texttt{IN\_2} at 6.97\textdegree{} cw (raw $-4280$) & $+30$\textdegree{} cw & raw $-1$, io \texttt{0x0F} \\
+Y & \texttt{IN\_1} at 40.54\textdegree{} cw (speed 25) & 10\textdegree{} ccw & raw 0, io \texttt{0x0F} \\
+Z & \texttt{IN\_1} at 46.09\textdegree{} cw & 10\textdegree{} ccw & raw $-2$, io \texttt{0x03} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{This is Z's first homing.} \textbf{A has never been homed}, and its travel
+has never been measured. Searched clockwise in 30\textdegree{} chunks, A reached
+about 118\textdegree{} with no endstop before the owner stopped it (0xF7 sent, then
+the loop was killed). The owner says A's magnet sits too far from the sensor to
+trigger and will reposition it. B and C were excluded by the owner. All these
+zeros were lost when the supply was switched off at the end of the session.
+
+\subsection{Joint C: a hard counter-clockwise wall in C's own drivetrain}
+The driver read-back was unchanged from 11-20: \texttt{SR\_vFOC}, 1200\,mA, 50\%
+hold, 16 microsteps, remap on, stall protection off.
+
+In $\pm$5\textdegree{} roll and tilt pairs at speed 15, every CCW approach by C
+stopped at the same spot:
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Log} & \textbf{Speed} & \textbf{C stopped at (raw)} & \textbf{B at the time (raw)} \\ \midrule
+\texttt{roll5\_a\_back} & 15 & $-1878$ & $\approx 0$ \\
+\texttt{tilt5\_b} & 15 & $-1893$ & $\approx -26{,}400$ \\
+\texttt{probe\_2} (0.3\textdegree{} creep) & 5 & $-1862$ & $+4732$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\texttt{roll5\_b}, started right at the wall, was stopped by the 1\textdegree{} lag
+abort with C at $0.41$\textdegree{} against B's $1.42$\textdegree{}.
+
+\begin{itemize}
+    \item \textbf{It is in C's own drivetrain, not a wrist output limit.} C stopped
+    within 31 counts with B at three very different positions. An output limit
+    would move with B.
+    \item \textbf{It is sharp, one-directional and speed-independent.} Binned by
+    position, C ran at cruise down to about $-3000$ and then fell dead within the
+    next 1000 counts, at both speed 15 and speed 5. Every CW pass through the same
+    stretch ran at normal speed.
+    \item \textbf{The CW side is free.} C went to raw $-32{,}000$ (about
+    10.4\textdegree{} of joint) without a catch. The 11-20 CW jam did not appear.
+    \item \textbf{It winds up the drivetrain.} After the creep stall, C sprang back
+    about 320 counts while holding (to $-2182$), and later read a shaft error of
+    963 while parked there.
+    \item \textbf{Open question.} In the first 2\textdegree{} tests C went CCW past
+    this spot to $+38$ and $+46$ without stopping. Something changed between those
+    tests and the 5\textdegree{} runs, perhaps a belt tooth jumping or a part
+    shifting on the first long CW pass. The motor-side encoder cannot distinguish
+    these.
+\end{itemize}
+
+\subsection{Joint B: clean, then the belt was tightened}
+Driver read-back was unchanged: \texttt{SR\_vFOC}, 1600\,mA, 50\% hold, 16
+microsteps, remap on. B was driven alone with \texttt{joint\_dense\_cycle.py}
+($\sim$220\,Hz) with C holding. C's encoder did not move during any B run.
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Log} & \textbf{Run} & \textbf{Result} \\ \midrule
+\texttt{b\_cycle} & 10\textdegree{} cw, ccw, ccw, cw, speed 15 & every leg within 0.01\textdegree{}; no dips except the turnaround \\
+\texttt{b\_cycle2} & same, after the belt was tightened & every leg within 0.01\textdegree{}; 25 CW / 30 CCW dips below 60\% \\
+\texttt{b\_cycle30} & 30\textdegree{} cw, then ccw (stopped) & CW $+30.02$\textdegree{} in 22.6\,s; one dip to 12\% at $+22.84$\textdegree{} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Between the first two runs the owner tightened B's belt to make sure it engaged the
+teeth. The dips in \texttt{b\_cycle2} were short (14--43\,ms, worst 17--29\% of
+cruise) and spaced about every 0.1 motor rev. They were not periodic (phase lock
+0.18--0.40, against C's 0.90 on 11-20), so they point to belt friction or tension,
+not a single bad part in a gear train.
+
+In \texttt{b\_cycle30} the owner saw B reach a limit and stopped the run about
+9\textdegree{} into the return leg. The log shows the full $+30$\textdegree{}
+completing, with its only sharp dip at $+22.84$\textdegree{}. If the output reached
+its stop there, the motor turned about 7\textdegree{} further without it, by belt
+skip or by forcing the stop. B's CW limit is therefore provisionally about
+$+22.8$\textdegree{} from this session's start position, not measured. B was then
+moved 41.0\textdegree{} CCW ($-40.994$ delivered) to finish 20\textdegree{} past
+its start. The owner confirmed by eye that B moved both ways, but could not judge
+the distance.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{0xF7 turned C's coils off.} An extra 0xF7 sent to C during the B
+    stop left C reading enable \texttt{00}. C was re-enabled (\texttt{F3 01}) before
+    B was driven alone, because a limp C could be back-driven through the
+    differential.
+    \item \textbf{Two runs stopped by the owner mid-move} (A's homing search and B's
+    30\textdegree{} cycle). Both were stopped with 0xF7 first and the process
+    killed second, as the 11-20 note requires.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item \textbf{C is being rebuilt} (owner, end of session). Afterwards, repeat
+    the CCW approach to the old wall position at speed 15 and speed 5. Raw values
+    will not carry over the power cycle, so park C first and approach in steps.
+    \item Before the rebuild closes up: with C at its wall, look for what C's belt,
+    pulley or gearbox output presses against when turned CCW.
+    \item \textbf{A:} after the magnet is moved, check with \texttt{joint\_endstop\_test.py}
+    and a hand pass, then home with the search bounded. Decide A's homing direction
+    first.
+    \item \textbf{B:} map its CW limit properly, slowly and in small steps.
+    Tape-mark the pulley and belt to detect tooth skip. Recheck smoothness at the
+    new belt tension once B is cold.
+    \item Re-home X, Y and Z after the power cycle.
+    \item Confirm by eye what C cw + B cw does at the wrist output.
+\end{itemize}
+
 \newpage
 \appendix
 \section*{Appendices --- standing reference}

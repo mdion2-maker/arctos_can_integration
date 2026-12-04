@@ -22,18 +22,18 @@ upstream `ros2_arctos` repository — everything here is built on top of it.
 |---|---|---|---|---|---|
 | **X** | 57D | 13.5:1 | one, on `IN_2` | ✅ 0.04° | **Never send `GoHome`** — `IN_1` is empty, so it would never stop |
 | **Y** | 57D | 150:1 | two | ✅ 0.00° | Gears slip above speed 25; 158.24° envelope |
-| **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope |
-| **A** | 42D | 48:1 | two, remapped | ✅ 0.002° | First tested under load 2026-10-30 |
-| **B** | 42D | 67.82:1 | two, remapped | ✅ 0.004° | Old jam was the belt fit; refitted 2026-11-13, 20° round trip clean 2026-11-20 |
-| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Belt on: trapped ~4° between a fixed CW jam and a CCW one that yields by hand. Belt off: stick-slip every 0.8 motor rev. Wrist roll mapped (2026-11-20 log) |
+| **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope; first homed 2026-12-04 (`IN_1` clockwise) |
+| **A** | 42D | 48:1 | two, remapped | ✅ 0.002° | Never homed: no endstop in 118° clockwise on 2026-12-04; magnet too far from sensor, being moved |
+| **B** | 42D | 67.82:1 | two, remapped | ✅ 0.004° | Belt tightened 2026-12-04: still accurate, slightly rougher; CW limit roughly +22.8° from that session's start (not measured) |
+| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | 2026-12-04, belt on: hard CCW wall in C's own drivetrain (same spot ±31 counts at speeds 15 and 5, regardless of B); CW free. Being rebuilt. Belt off (11-20): stick-slip every 0.8 motor rev |
 | **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118° |
 
 Motion figures are round-trip return error over a 30° cycle under real load.
 All six direction mappings are confirmed; all four 42Ds have limit port remap enabled.
 
-**Next up:** map Joint B's travel between its mechanical stops, then a first motion
-test for C. B overheated during diagnosis on 2026-10-30 and needs to be cool before
-it is driven again.
+**Next up:** retest C after its rebuild (CCW approach to the old wall), home A once its
+magnet is moved, and map B's CW limit slowly with the belt tape-marked to catch tooth
+skip. Re-home X, Y and Z after every power cycle. See the 2026-12-04 log entry.
 
 ---
 
