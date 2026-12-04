@@ -25,15 +25,15 @@ upstream `ros2_arctos` repository — everything here is built on top of it.
 | **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope; first homed 2026-12-04 (`IN_1` clockwise) |
 | **A** | 42D | 48:1 | two, remapped | ✅ 0.002° | Never homed: no endstop in 118° clockwise on 2026-12-04; magnet too far from sensor, being moved |
 | **B** | 42D | 67.82:1 | two, remapped | ✅ 0.004° | Belt tightened 2026-12-04: still accurate, slightly rougher; CW limit roughly +22.8° from that session's start (not measured) |
-| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Rebuilt 2026-12-04 with new gears: belt off, 360° each way with no stops (gearbox clean). Belt on: one-way hard stop driving CW at a fixed spot, downstream of the gearbox; CCW free |
+| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Rebuilt 2026-12-04 with new gears; gearbox was clean belt-off over 360°. Belt on: one-way CW stop downstream. Late 12-04, belt off: new CW catch once per motor rev, upstream of the belt (pulley/debris suspected) |
 | **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118° |
 
 Motion figures are round-trip return error over a 30° cycle under real load.
 All six direction mappings are confirmed; all four 42Ds have limit port remap enabled.
 
-**Next up:** retest C after its rebuild (CCW approach to the old wall), home A once its
-magnet is moved, and map B's CW limit slowly with the belt tape-marked to catch tooth
-skip. Re-home X, Y and Z after every power cycle. See the 2026-12-04 log entry.
+**Next up:** find C's once-per-rev catch at the motor pulley, then refit its belt; settle the Y/Z
+direction flag and flip A's (ROS config); fix the ROS driver's hard-coded speed and wrist mixing;
+home A once its magnet is moved. See the 2026-12-04 (late) log entry.
 
 ---
 

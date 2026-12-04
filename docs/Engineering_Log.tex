@@ -2688,6 +2688,122 @@ three bounded pushes (1.5\,s without motion ends each push), with 0xF7 on every 
     \item Watch the 0.2-rev CCW pattern after the new gears have run in.
 \end{itemize}
 
+\section{2026-12-04 (late) --- B clean, direction pass, wrist power loss, C catches once per motor rev}
+\label{sec:session-2026-12-04-late}
+Continues the evening section. Logs are in \texttt{docs/data/2026-12-04\_c\_rebuild/}.
+C's belt was off throughout; B's was on. The supply was power-cycled once near the end.
+
+\subsection{Joint B: clean at speed 15}
+\texttt{b\_pm20\_s15}: B alone, four legs ($+20$, $-20$, $-20$, $+20$\textdegree{}) at
+speed 15. Every leg landed within 0.014\textdegree{}, with \textbf{no dips below 5\% of
+cruise} (ramps excluded) and a return to raw $-10$. The owner judged it good. A second
+round (\texttt{b\_r1\_s15}) was stopped by the owner part-way through leg 3 (0xF7 sent
+first), at raw $-46{,}353$. Later, \texttt{b\_check5} went $+4.999$ / $-4.993$\textdegree{}.
+Driver unchanged: \texttt{SR\_vFOC}, 1600\,mA.
+
+\begin{caution}{Reporting threshold}
+At the owner's direction, only dips below 5\% of cruise count. The 30\% flag in
+\texttt{joint\_dense\_cycle.py} and the 60\% threshold in \texttt{joint\_hitch\_period.py}
+over-report, and a leg's start always shows a ``0\%'' dip that is just the ramp.
+\texttt{joint\_dips.py} (new) applies the 5\% rule and skips the first and last second.
+\end{caution}
+
+\subsection{ROS config review (no motion)}
+\texttt{arctos\_controller.yaml} and \texttt{arctos\_motor\_driver} in the
+\texttt{ros2\_arctos} workspace were checked against this repo. CAN IDs, board types and
+gear ratios match. Problems found, none fixed yet:
+\begin{itemize}
+    \item \textbf{Position moves are hard-coded to speed 100.} Y's gears slip above 25.
+    \item \textbf{The wrist is not mixed.} \texttt{B\_joint} and \texttt{C\_joint} each
+    drive one motor; the differential code is commented out.
+    \item \textbf{C's band is 0 to 0}, which \texttt{setJointLimits()} accepts, so every C
+    command is clamped to 0.
+    \item \textbf{After an emergency stop}, \texttt{command\_position} is reset from the
+    measured position (joint frame) but compared against inverted setpoints (motor frame),
+    so on an inverted joint the next move is wrong by twice its angle.
+    \item The band is checked in the motor frame on commands but in the joint frame on
+    read-back. That only matters for asymmetric bands.
+    \item \texttt{home\_position} and \texttt{opposite\_limit} predate the rebuilds.
+\end{itemize}
+
+\subsection{Direction pass: what ROS ``positive'' does}
+With \texttt{inverted: true}, a positive command sends direction byte \texttt{0x80}. All
+URDF origins have zero rotation, so the axes are world axes at the model's zero pose
+(upper arm vertical, forearm pointing horizontally forward). From the right-hand rule,
+positive is: X counter-clockwise seen from above; Y tips the upper arm forward; Z folds the
+elbow; A rolls the forearm clockwise seen from the gripper end. Each joint was sent
+5\textdegree{} in its ROS-positive direction and back, at speed 20. All four returned
+within 57 counts.
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Joint} & \textbf{Sent} & \textbf{Owner saw} & \textbf{Verdict} \\ \midrule
+X & CCW & CCW, then CW & matches the model \\
+Y & CW (byte) & CCW, then CW & opposite to Z: one of the two is wrong \\
+Z & CCW (byte) & CW, then CCW & opposite to Y \\
+A & CCW (byte) & CCW from the gripper end & \textbf{wrong: set \texttt{inverted: false}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Y and Z share the URDF axis $+x$, but from one viewpoint they turned opposite ways for
+the same command, so one of the two flags is wrong. Which one is still open: it needs
+``did Y tip forward or back'' and ``did Z fold or open''. B and C need a paired test with
+both belts on, because the model treats them as independent tilt and roll. No flags have
+been changed yet.
+
+\subsection{Incident: the wrist drivers lost power}
+Right after the pass, B read raw $-25$ (it had been at $-46{,}353$) and C read 0 (it had
+been at 6,430), and both read enable \texttt{01}. That is a power-up. X, Y, Z and A kept
+their counts, so only the wrist lost power. The owner said A ``looked weird''. A rolls the
+forearm, which carries the wrist wiring, so a cable or connector near A is the main
+suspect. X also moved from raw 2 to 1,290 (about 2.1\textdegree{}) with its coils off;
+the cause is unknown. The gripper still answered (angle 103). Afterwards B and C passed
+100-sample reliability checks with their settings intact.
+
+A was then moved 60\textdegree{} CW at speed 20 by \texttt{joint\_move\_watch.py} (new),
+which polls B and C and stops A if either drops out or jumps. A delivered
+$+59.986$\textdegree{} in 24.2\,s with no endstop, and B and C never moved more than
+1 count. So a plain A roll did not reproduce the dropout. An intermittent connection is
+still possible.
+
+\subsection{Joint C: a once-per-motor-rev CW catch, belt off}
+\begin{itemize}
+    \item A C move made by mistake (the owner meant A) and \texttt{c\_check5} both stalled
+    at the start. The driver ran the move: the position error grew steadily to
+    $-38{,}000$ in 3\,s while the encoder moved 7 counts.
+    \item After a full power cycle, CW still stalled at raw $-7$. 2\textdegree{} CCW went
+    clean, then 4\textdegree{} CW went clean through the spot, then the next CW leg
+    stalled at raw $-16{,}415$.
+    \item The two stalls are 16,408 counts apart, which is 1.0015 motor rev: \textbf{a CW
+    catch at one motor angle, once per revolution}, upstream of the belt. It is new since
+    the clean 360\textdegree{} belt-off runs earlier the same evening.
+\end{itemize}
+Suspects: the removed belt touching the motor pulley, a set screw or a shifted pulley
+rubbing once per turn, or debris in the pulley or the first gear stage. C is parked at the
+catch (raw $-16{,}408$) with its coils off. The owner asked to set aside the milder hitch
+in C.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Wrong joint driven.} ``Move 60 deg clockwise'' was taken as C; the owner
+    meant A. C did not move (the catch above).
+    \item The owner stopped two actions (B round 1, and a log read). 0xF7 was sent to B
+    first, then the script was stopped.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Find C's once-per-rev catch at the parked position by turning the motor pulley
+    CW by hand. Then belt on, and re-find the downstream CW stop.
+    \item Settle Y versus Z (forward/back, fold/open), then flip A's and the wrong one's
+    \texttt{inverted} flags. Pair-test B and C directions with both belts on.
+    \item Wiggle the wrist cable near A while polling B and C to look for the dropout.
+    \item Fix the ROS driver issues above before any ROS motion.
+    \item Home A after its magnet is moved; home X/Y/Z again after the power cycle.
+\end{itemize}
+
 \newpage
 \appendix
 \section*{Appendices --- standing reference}
