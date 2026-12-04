@@ -2596,6 +2596,98 @@ the distance.
     \item Confirm by eye what C cw + B cw does at the wrist output.
 \end{itemize}
 
+\section{2026-12-04 (evening) --- C rebuilt with new gears: gearbox clean, CW jam is downstream}
+\label{sec:session-2026-12-04-c-rebuild}
+New power session after the owner rebuilt C with all new gears, so raw values are
+not comparable with the earlier 12-04 section. The belt was on until the belt-off
+test noted below. C was driven alone throughout; B was not moved. Logs are in
+\texttt{docs/data/2026-12-04\_c\_rebuild/}.
+
+\subsection{Motor check: all six clean}
+\texttt{can\_id\_scan.py} found exactly 0x01--0x06 (X and Y at raw $-1$, the rest
+at 0). \texttt{joint\_reliability\_test.py} (100 samples, \texttt{--gear-ratio
+1.0}): 100\% response on all six, zero checksum failures, 0--1 count jitter at rest,
+mean latency 2.5--3.9\,ms (B had one 39\,ms outlier). Zero bus errors.
+
+C's read-back (\texttt{joint\_status\_read.py}, new): coils on, protection
+\texttt{00}, error 0, io \texttt{0x03}, \texttt{SR\_vFOC}, 1200\,mA, 50\% hold,
+16 microsteps, stall protection off, remap on. Unchanged by the rebuild.
+
+\subsection{Belt on: free CCW, a fixed hard stop CW}
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Log} & \textbf{Run} & \textbf{Result} \\ \midrule
+\texttt{c\_ccw5\_s5} & $\pm$5\textdegree{}, speed 5 & clean; 22--29 dead stops of 100--270\,ms per leg \\
+\texttt{c\_ccw5\_s15} & $\pm$5\textdegree{}, speed 15 & clean; dips to 13--30\% of cruise, no stops \\
+\texttt{c\_ccw30\_s30} & 30\textdegree{} CCW, back CW, speed 30 & CCW clean; \textbf{CW hard stall at raw 54,594} \\
+\texttt{c\_creep\_push} & back off 3\textdegree{}, 0.5\textdegree{} CW steps, speed 5 & soft catch at 59,237, through on first push \\
+\texttt{c\_creep\_push2} & continue 0.5\textdegree{} CW steps & \textbf{hard stop at 54,591}; 3 pushes of 1.5\,s, 0 counts \\
+\texttt{c\_ccw30\_s30\_lubed} & after lube and hand-working, from 25,156 & CCW clean through the spot; \textbf{CW stall at 54,565} \\
+\texttt{c\_backoff5}, \texttt{c\_cw20\_s30} & 5\textdegree{} CCW, then 20\textdegree{} CW, speed 30 & \textbf{CW stall at 54,590} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+    \item \textbf{The CW stop is a fixed motor position}: four stalls within 30
+    counts (about 0.01\textdegree{} of output), at speeds 5 and 30, before and after
+    lubrication. At each one the encoder froze to within 1 count while the shaft
+    error climbed past $-47{,}000$: a solid block, not slip. 1200\,mA did not
+    get through it; the owner's hand did.
+    \item \textbf{It is one-way.} Every CCW pass crossed the same position at full
+    speed without a hitch. This differs from the morning's wall, which blocked CCW.
+    \item The owner watched the output move well up to the stop and stop with it.
+    No clicks were heard.
+\end{itemize}
+
+\subsection{Belt off: the gearbox is clean}
+With the belt removed at the stop, \texttt{c\_beltoff\_backoff5} and
+\texttt{c\_beltoff\_cw20\_s15} drove the motor 5\textdegree{} CCW and then
+20\textdegree{} CW through raw 54,590 at speed 15 with no stall and no slowdown. Then
+\texttt{c\_beltoff\_360\_s30} ran 360\textdegree{} CW and CCW at speed 30
+($-359.957$ / $+359.960$, 134.9\,s each, about 68 motor rev per leg):
+\begin{itemize}
+    \item No stops at all; the slowest point was 43\% of cruise. On 11-20 the old
+    gears made real $\sim$100\,ms stops locked to 0.8 motor rev (lock 0.90); now
+    nothing locks near 0.8 rev (best 0.08 CW). \textbf{The new gears fixed the
+    gearbox stick-slip.}
+    \item A faint CCW-only pattern every 0.2 motor rev (lock 0.39, worst dips at
+    motor angle 154\textdegree{}, never below 50\% of cruise). Possibly one slightly
+    tight spot in the new mesh; watch it as the gears wear in.
+\end{itemize}
+
+\textbf{Conclusion: the CW jam is downstream of the gearbox} (belt, pulleys, or
+the wrist), which settles the gearbox-versus-downstream question left open on 11-20.
+
+\subsection{The $\sim$0.3\,s ripple is not mechanical}
+Every run shows dips spaced 0.028 motor rev at speed 5, 0.072 at speed 15 and
+0.145--0.159 at speed 30. The spacing scales with speed, so the dips are fixed in
+time (about every 0.3\,s), not in position. They are a driver or polling artifact,
+deep stops at speed 5 and mild above speed 15. Do not read them as gear mesh.
+
+\subsection{Scripts}
+\texttt{joint\_status\_read.py} reads encoder, enable, protection, error, IO and
+the \texttt{0x00 <code>} settings for any ID. \texttt{joint\_creep\_push.py}
+creeps a joint in 0.5\textdegree{} steps at speed 5 and, on a stall, tries up to
+three bounded pushes (1.5\,s without motion ends each push), with 0xF7 on every exit.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Seven full-current stalls} against the CW stop (2\,s each in the
+    cycle runs, 1--1.5\,s in the creep runs, three of them pushes on request).
+    Current was not raised.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item With the belt off, turn the wrist side by hand and find what catches when
+    it is driven CW: pulley, tensioner, a screw head, a printed part on the frame.
+    \item Belt back on: the stop's raw value changes, so find it again with a slow
+    CW approach (\texttt{joint\_creep\_push.py}).
+    \item Watch the 0.2-rev CCW pattern after the new gears have run in.
+\end{itemize}
+
 \newpage
 \appendix
 \section*{Appendices --- standing reference}

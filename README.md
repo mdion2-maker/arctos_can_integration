@@ -25,7 +25,7 @@ upstream `ros2_arctos` repository — everything here is built on top of it.
 | **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope; first homed 2026-12-04 (`IN_1` clockwise) |
 | **A** | 42D | 48:1 | two, remapped | ✅ 0.002° | Never homed: no endstop in 118° clockwise on 2026-12-04; magnet too far from sensor, being moved |
 | **B** | 42D | 67.82:1 | two, remapped | ✅ 0.004° | Belt tightened 2026-12-04: still accurate, slightly rougher; CW limit roughly +22.8° from that session's start (not measured) |
-| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | 2026-12-04, belt on: hard CCW wall in C's own drivetrain (same spot ±31 counts at speeds 15 and 5, regardless of B); CW free. Being rebuilt. Belt off (11-20): stick-slip every 0.8 motor rev |
+| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Rebuilt 2026-12-04 with new gears: belt off, 360° each way with no stops (gearbox clean). Belt on: one-way hard stop driving CW at a fixed spot, downstream of the gearbox; CCW free |
 | **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118° |
 
 Motion figures are round-trip return error over a 30° cycle under real load.
