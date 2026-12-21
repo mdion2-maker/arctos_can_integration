@@ -16,12 +16,15 @@ How it works:
      --down the gripper's pointing axis (the roll axis) must face straight down, to
      within 2 deg; otherwise orientation is free. Among the solutions it picks the
      one needing the least joint travel. Roll keeps its current value.
-  3. Splits the motion into single-joint moves (the wrist tilt is a paired B+C move)
-     and tries a few orders, keeping the first in which every move passes
-     arm_safety's path check: soft limits, 30 mm above the surface, 15 mm between parts.
-  4. Shows the plan and asks before moving (--yes skips that). Runs each move through
-     the guarded scripts, which check again, stop on endstops, stalls and wrist lag,
-     and record the result. Y, Z, A and the wrist end with their coils ON (holding).
+  3. Moves every joint at once (motion.move_together), speeds scaled so they all
+     finish together, if that straight path passes arm_safety's check: soft limits,
+     30 mm above the surface, 15 mm between parts. If it does not (or with
+     --sequential), splits the motion into single-joint moves and tries a few orders,
+     keeping the first in which every move passes.
+  4. Shows the plan and asks before moving (--yes skips that). Every move is checked
+     again just before it runs, stops on endstops, stalls, lag and soft limits, and
+     records the result. Y, Z, A and the wrist end with their coils ON (holding).
+     Speed caps: Y 25 (its gears slip above that), the others 40.
 
 The tip is placed to within about 2 mm in the model. On the real arm, expect
 errors of a few mm to a cm or more: the zeros were set by eye, the URDF is the CAD,
@@ -41,6 +44,7 @@ from scipy.optimize import minimize
 import can
 
 import arm_safety as s
+import motion
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UNITS = {"in": 0.0254, "mm": 0.001, "m": 1.0}
@@ -188,6 +192,8 @@ def main():
     ap.add_argument("--units", choices=sorted(UNITS), default="in")
     ap.add_argument("--yes", action="store_true", help="do not ask before moving")
     ap.add_argument("--dry-run", action="store_true", help="plan and check only")
+    ap.add_argument("--sequential", action="store_true",
+                    help="one joint at a time instead of all together")
     ap.add_argument("--down", action="store_true",
                     help="point the gripper straight down (within 2 deg), e.g. to grab from above")
     a = ap.parse_args()
@@ -220,6 +226,36 @@ def main():
           + f"   (model error {err * 1000:.1f} mm, gripper "
           + f"{tip.down_error_deg(qt):.1f} deg from straight down)")
 
+    together = None
+    if not a.sequential:
+        d_all = motion.deltas_for(q0, qt)
+        try:
+            m.check_path(raw0, {k: raw0[k] + d_all.get(k, 0) for k in raw0})
+            together = d_all
+        except s.Unsafe as e:
+            print(f"all-together path not safe ({e}); planning one joint at a time")
+    if together is not None:
+        sp, t_exp = motion.plan_speeds({k: v for k, v in together.items() if abs(v) >= 20})
+        print(f"moves: all joints together, about {t_exp:.1f}s of motion")
+        if a.dry_run:
+            print("DRY RUN: nothing moved.")
+            return
+        if not a.yes and input("Run? [y/N] ").strip().lower() != "y":
+            print("not moved.")
+            return
+        bus = can.interface.Bus(channel="can0", interface="socketcan")
+        try:
+            motion.move_together(bus, together, label="  ")
+            fin = tip(s.raw_to_q(s.read_all(bus, query)))
+        except (s.Unsafe, motion.MoveError) as e:
+            sys.exit(f"STOPPED: {e}")
+        finally:
+            bus.shutdown()
+        d = np.linalg.norm(fin - target) * 1000
+        print(f"done. Model says the tip is at x {fin[0] / UNITS[a.units]:.2f}  y {fin[1] / UNITS[a.units]:.2f}  "
+              f"z {fin[2] / UNITS[a.units]:.2f} {a.units} ({d:.1f} mm from the target).")
+        return
+
     steps, memo = plan(m, raw0, qt)
     if steps is None:
         reasons = sorted({v for v in memo.values() if v})
@@ -233,17 +269,18 @@ def main():
     if not a.yes and input("Run these moves? [y/N] ").strip().lower() != "y":
         print("not moved.")
         return
-    for k, dq, cmd in steps:
-        print(f"== {k} {dq:+.1f} deg", flush=True)
-        p = subprocess.run([sys.executable, os.path.join(HERE, cmd[0])] + cmd[1:], cwd=HERE,
-                           capture_output=True, text=True)
-        out = p.stdout + p.stderr
-        for line in out.splitlines():
-            if line.startswith(("  t=", "  ...")):
-                continue
-            print("   " + line)
-        if p.returncode != 0 or any(t in out for t in ("REFUSED", "***", "No reply")):
-            sys.exit(f"STOPPED at the {k} move. The rest were not run.")
+    bus = can.interface.Bus(channel="can0", interface="socketcan")
+    try:
+        for k, dq, cmd in steps:
+            now = s.raw_to_q(s.read_all(bus, query))
+            nxt = dict(now)
+            nxt[k] = now[k] + dq
+            try:
+                motion.move_together(bus, motion.deltas_for(now, nxt), label=f"  {k}: ")
+            except (s.Unsafe, motion.MoveError) as e:
+                sys.exit(f"STOPPED at the {k} move ({e}). The rest were not run.")
+    finally:
+        bus.shutdown()
     bus = can.interface.Bus(channel="can0", interface="socketcan")
     try:
         fin = tip(s.raw_to_q(s.read_all(bus, query)))

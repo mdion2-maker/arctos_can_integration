@@ -3291,6 +3291,51 @@ instant while its coils were off. No driver setting was changed.
     \item URDF pull request to \texttt{ros2\_arctos} (needs a fork on the owner's GitHub).
 \end{itemize}
 
+
+\section{2026-12-21 (end) --- Pick, go home, place: repeatability and speed}
+
+\subsection{Pick and place}
+The owner closed the gripper on an object at the tip pose $(0, 15, 2.5)$\,in, gripper down. The
+arm then ran these steps:
+\begin{enumerate}
+    \item lifted it 2\,in;
+    \item went to all joint zeros (X back 270.5\textdegree{} only once the arm was lifted; roll left parked);
+    \item came back;
+    \item lowered it onto the recorded pose;
+    \item opened.
+\end{enumerate}
+Return to the recorded counts: within 0.003\textdegree{} on every motor except X (0.047\textdegree,
+about 0.3\,mm at 15\,in). A second pick from home, Y at 25 and the rest at 40, reached the grip pose
+within the same numbers. These are encoder numbers: they measure repeatability of the counts, not
+of the tip.
+
+\subsection{Speed}
+The owner asked for a full pick in under 30\,s. From home, Y has 64\textdegree{} of travel, which takes
+64\,s at its measured slip limit (speed 25), so 30\,s is not possible from home. The owner kept
+Y at 25. The one-joint-at-a-time run took 134\,s: 93\,s to reach the spot above the object, 20\,s
+down, 20\,s to lift. About 4--5\,s per move was script overhead (start-up, safety model, coil
+enable, settle, record), not motion.
+
+\subsection{\texttt{motion.py}: all joints together (not yet run on the arm)}
+The owner confirmed the joints may move at the same time. \texttt{motion.move\_together} runs in one
+process:
+\begin{itemize}
+    \item it gives each motor a whole-number speed so the motors finish together, within the caps (Y 25, others 40);
+    \item rounding means they need not finish exactly together, so it checks the actual timed path, each motor at its own constant speed, with \texttt{arm\_safety};
+    \item it stops every motor on a stall, a motor falling behind its own plan (bind, catch, slip), an endstop, a soft limit, silence or overrun;
+    \item gravity joints keep their coils on, even after a stop.
+\end{itemize}
+\texttt{goto\_xyz.py} now uses it by default. If that path isn't safe, or with \texttt{--sequential},
+it moves one joint at a time, still in one process. The home-to-pick move would take about 62\,s,
+still set by Y. Checked offline only.
+
+\subsection{Next session}
+\begin{itemize}
+    \item Zeros are lost at power-off. Re-home (\texttt{home\_all.py}, first live run), or roll-only re-home plus \texttt{accept} if the arm is visibly at home.
+    \item First live test of \texttt{motion.py}: small moves first.
+    \item Then \texttt{goto\_xyz.py X Y Z [--down]}.
+\end{itemize}
+
 \newpage
 \appendix
 \section*{Appendices --- standing reference}

@@ -229,7 +229,8 @@ All in `ros2_package/arctos_can_control/arctos_can_control/`.
 | `home_all.py` | Home every joint to the calibrated zero pose after a power-up; asks before each joint. `--dry-run` shows the plan. |
 | `arm_safety.py` | The safety check every guarded move goes through: trusted positions, soft limits, surface, self-collision (from the URDF meshes). `status`, `check`, `accept`. |
 | `joint_state_mirror.py` | Read-only: encoders to `/joint_states`, so RViz shows the real arm. |
-| `goto_xyz.py` | Move the gripper tip to x, y, z in the base frame (inches by default); `--down` points the gripper straight down. Plans through `arm_safety`, asks before moving. |
+| `goto_xyz.py` | Move the gripper tip to x, y, z in the base frame (inches by default); `--down` points the gripper straight down. Plans through `arm_safety`, asks before moving; moves all joints together (`--sequential` for one at a time). |
+| `motion.py` | All joints at once in one process, speeds scaled to finish together, with stall/behind-plan/endstop/limit stops. `python3 motion.py y +5 z -3`. **Not yet run on the arm.** |
 | `joint_dense_cycle.py` | One-process CW/CCW cycle logging ~170 Hz to CSV. |
 | `joint_hitch_period.py` | Finds speed dips in that CSV and the rotation period they lock to. |
 

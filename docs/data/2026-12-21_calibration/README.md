@@ -15,3 +15,10 @@ CSV traces (gzipped) from the late-evening calibration. See the Engineering Log 
 
 `scripts/`: `gripper_test.py` (gripper query/open/close/set), and `zero_joint_states.py` +
 `view_zero.sh`, used to show the URDF's zero pose in RViz before the mirror existed.
+
+## Pick and place (after power-up)
+
+- `pick_pose.json`: motor counts of the grip pose and the pose 2 in above it.
+- `scripts/pick_zero_place.py`: lift, go to the joint zeros, return, set down, open.
+- `scripts/go_home.py`, `scripts/repick.py`, `scripts/drop_home.py`: the later runs. They import the
+  helpers from `pick_zero_place.py` and use scratchpad paths, so they are a record, not tools.

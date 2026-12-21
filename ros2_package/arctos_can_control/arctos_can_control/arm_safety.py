@@ -370,6 +370,25 @@ class Model:
                 problems.append(("self", f"{a}-{b}", d - SELF_MARGIN))
         return problems, clear
 
+    def check_configs(self, raws):
+        """Raise Unsafe if any configuration in the sequence raws[1:] is unsafe.
+
+        Same rule as check_path: a problem present at raws[0] may stay but not get worse.
+        """
+        start, _ = self.evaluate(raw_to_q(raws[0]))
+        allowed = {(p[0], p[1]): p[2] for p in start}
+        for i, raw in enumerate(raws[1:], 1):
+            q = raw_to_q(raw)
+            probs, _ = self.evaluate(q)
+            for kind, what, sev in probs:
+                key = (kind, what)
+                if key in allowed and sev >= allowed[key] - 1e-3:
+                    allowed[key] = max(allowed[key], sev)
+                    continue
+                pose = "  ".join(f"{k} {v:+.1f}" for k, v in q.items())
+                raise Unsafe(f"{kind} problem ({what}, {sev * 1000 if kind != 'limit' else sev:+.1f}) "
+                             f"at step {i}/{len(raws) - 1}, pose: {pose}")
+
     def check_path(self, raw0, raw1):
         """Raise Unsafe if any configuration from raw0 to raw1 is unsafe.
 
