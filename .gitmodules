@@ -1,0 +1,3 @@
+[submodule "ros2_arctos"]
+	path = ros2_arctos
+	url = https://github.com/cr0Kz/ros2_arctos.git
