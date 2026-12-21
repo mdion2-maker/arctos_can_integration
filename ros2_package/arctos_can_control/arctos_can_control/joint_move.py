@@ -47,6 +47,8 @@ import time
 
 import can
 
+import arm_safety as safety
+
 ENCODER_CPR = 16384
 MICROSTEPS_PER_REV = 3200.0
 ACCEL = 2
@@ -86,7 +88,7 @@ JOINTS = {
     "x": (0x01, 13.5,  "57D", 0x00, False, None),
     "y": (0x02, 150.0, "57D", 0x80, False, 25),    # gears slip above 25
     "z": (0x03, 150.0, "42D", 0x00, True,  None),  # remapped 2026-09-11
-    "a": (0x04, 48.0,  "42D", 0x00, True,  None),  # cw by eye 09-18; remapped 10-23
+    "a": (0x04, 48.0,  "42D", 0x80, True,  None),  # cw = clockwise seen from A's motor looking toward the end effector (owner, 2026-12-21; was 0x00); remapped 10-23
     "b": (0x05, 67.82, "42D", 0x00, True,  None),  # cw confirmed by eye 2026-10-30
     "c": (0x06, 67.82, "42D", 0x80, True,  None),  # remapped 2026-09-03
 }
@@ -157,7 +159,14 @@ def main():
                     help="bootstrap a joint with no confirmed mapping: treat this byte "
                          "(0x00 or 0x80) as clockwise for this run. Watch the joint, then "
                          "record the real value in the JOINTS table.")
+    ap.add_argument("--unhomed", action="store_true",
+                    help="skip arm_safety's limit and collision checks. Only for homing and "
+                         "calibration, when the encoder counts mean nothing yet. Endstop and "
+                         "stall aborts still apply.")
     args = ap.parse_args()
+    if args.assume_cw is not None and not args.unhomed:
+        sys.exit("--assume-cw means the direction is unverified, so arm_safety cannot predict "
+                 "where the joint goes. Add --unhomed, and watch the arm.")
 
     can_id, gear, board, cw_byte, remapped, max_speed = JOINTS[args.joint]
     if args.assume_cw is not None:
@@ -212,7 +221,21 @@ def main():
 
     bus = can.interface.Bus(channel=args.channel, interface="socketcan")
     stopped_by = "bound reached"
+    trusted = False
+    raw_start = None
     try:
+        delta = safety.signed_counts(args.joint, args.direction,
+                                     pulses * ENCODER_CPR / MICROSTEPS_PER_REV / counts_per_joint_deg)
+        try:
+            raw_start, _ = safety.guard_move(bus, query, {args.joint: delta},
+                                             allow_untrusted=args.unhomed)
+        except safety.Unsafe as e:
+            stopped_by = "refused by arm_safety"
+            sys.exit(f"*** REFUSED by arm_safety: {e}")
+        trusted = not args.unhomed
+        if args.unhomed:
+            print("*** --unhomed: NO limit, surface or self-collision checks on this move. "
+                  "Watch the arm.")
         p0 = query(bus, can_id, 0x31)
         io0 = query(bus, can_id, 0x34)
         if p0 is None or io0 is None:
@@ -237,6 +260,16 @@ def main():
             if io is None or pos is None:
                 continue
             travelled = (pos - p0) / counts_per_joint_deg
+
+            if trusted:
+                live = dict(raw_start)
+                live[args.joint] = pos
+                why = safety.live_limit_problem(live, raw_start)
+                if why:
+                    send(bus, can_id, [0xF7])
+                    print(f"\n*** SOFT LIMIT: {why} -- stopped")
+                    stopped_by = "soft limit"
+                    break
 
             armed |= (io & mask)                       # re-arm once an input reads high
             newly_low = armed & ~io & mask
@@ -319,6 +352,8 @@ def main():
         io_s = f"0x{end_io:02X}" if end_io is not None else "no reply"
         print(f"\nfinal raw={pos_s}  io={io_s}  ({stopped_by}).  "
               f"coils {'LEFT ON (holding)' if hold else 'disabled'}")
+        if trusted:
+            safety.after_move(bus, query, f"joint_move {args.joint} {args.direction} {args.degrees}", True)
         if end_pos is None or end_io is None:
             print("  WARNING: the driver stopped answering. Zero bus-errors with total\n"
                   "  silence means it lost power rather than the bus failing -- check the\n"

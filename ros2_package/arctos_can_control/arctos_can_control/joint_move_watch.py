@@ -9,7 +9,7 @@ Written 2026-12-04 after the wrist drivers lost power during an A move.
 """
 import can, csv, sys, time
 DEG, SPEED = float(sys.argv[1]), int(sys.argv[2]); CSV = sys.argv[3]
-A, GEAR, CWB = 0x04, 48.0, 0x00
+A, GEAR, CWB = 0x04, 48.0, 0x80   # cw seen from A's motor toward the end effector (flipped 2026-12-21)
 bus = can.interface.Bus(channel="can0", interface="socketcan")
 def send(i, d): bus.send(can.Message(arbitration_id=i, data=d+[(i+sum(d))&0xFF], is_extended_id=False))
 def q(i, op, t=0.05):

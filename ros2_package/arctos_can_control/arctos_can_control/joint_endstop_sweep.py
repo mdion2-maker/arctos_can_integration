@@ -30,6 +30,9 @@ import time
 
 import can
 
+import arm_safety as safety
+from joint_move import JOINTS
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--id", type=lambda x: int(x, 0), required=True, help="CAN ID of the joint to move")
 ap.add_argument("--gear", type=float, required=True)
@@ -48,12 +51,26 @@ ap.add_argument("--io-of", type=lambda x: int(x, 0), default=None,
 ap.add_argument("--stall", type=float, default=2.0, help="stall window, s")
 ap.add_argument("--watch", type=lambda x: int(x, 0), action="append", default=[],
                 help="other joint id: abort if it stops answering or moves >2000 counts")
+ap.add_argument("--unhomed", action="store_true",
+                help="skip arm_safety's limit and collision checks. Sweeps onto endstops go "
+                     "past the soft limits by design, so homing and calibration need this.")
 a = ap.parse_args()
 
 J = a.id
 IOJ = a.io_of if a.io_of is not None else J
 IDLE = 0b11
 bus = can.interface.Bus(channel="can0", interface="socketcan")
+
+# arm_safety: predict where this sweep goes, in the JOINTS table's cw/ccw terms.
+_name = next(n for n, v in JOINTS.items() if v[0] == J)
+_label = a.dir if a.cwbyte == JOINTS[_name][3] else ("ccw" if a.dir == "cw" else "cw")
+
+
+def _q(_bus, i, op):
+    return q(op, 0.25, i)
+
+
+trusted = False
 
 
 def send(d):
@@ -87,6 +104,14 @@ w.writerow(["t", "raw", "deg", "io"])
 t0 = time.time()
 edges = []
 try:
+    try:
+        raw_start, _ = safety.guard_move(bus, _q, {_name: safety.signed_counts(_name, _label, a.deg)},
+                                         allow_untrusted=a.unhomed)
+    except safety.Unsafe as e:
+        raise SystemExit(f"*** REFUSED by arm_safety: {e}")
+    trusted = not a.unhomed
+    if a.unhomed:
+        print("*** --unhomed: NO limit, surface or self-collision checks. Watch the arm.", flush=True)
     p0 = q(0x31, 0.25)
     io0 = q(0x34, 0.25, IOJ)
     w0 = {j: q(0x31, 0.25, j) for j in a.watch}
@@ -137,6 +162,12 @@ try:
                 reason = f"0x{j:02X} stopped answering"
             elif v is not None and w0[j] is not None and abs(v - w0[j]) > 2000:
                 reason = f"0x{j:02X} moved {w0[j]} -> {v}"
+        if trusted and reason is None:
+            _live = dict(raw_start)
+            _live[_name] = p
+            _why = safety.live_limit_problem(_live, raw_start)
+            if _why:
+                reason = f"SOFT LIMIT: {_why}"
         hist.append((now, p))
         if reason is None and abs(p - p0) >= tgt - 30:
             print(f"done: {d:+.3f} deg in {now - t0:.1f}s", flush=True)
@@ -162,4 +193,6 @@ finally:
     send([0xF7]); time.sleep(0.05); send([0xF3, 0]); f.close()
     time.sleep(0.2)
     print(f"end raw={q(0x31, 0.25)} io={hx(q(0x34, 0.25, IOJ))}; coils off; edges={len(edges)}", flush=True)
+    if trusted:
+        safety.after_move(bus, _q, f"joint_endstop_sweep {_name} {a.dir} {a.deg}", True)
     bus.shutdown()

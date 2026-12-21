@@ -2964,6 +2964,275 @@ sensors are on B. That still needs clearing up.
     then do the 360\textdegree{} roll. Clear up whether anything is wired to C.
     \item A: home on the S-pole edge (one sensor).
 \end{itemize}
+Most of these were superseded later the same day; see the next section.
+
+\section{2026-12-21 (later) --- Wrist roll: loose belts skipped teeth, C's input is a once-per-turn roll sensor}
+\label{sec:session-2026-12-21-roll}
+Logs are in \texttt{docs/data/2026-12-21\_roll/}. The scratch scripts used are in its
+\texttt{scripts/} folder (not yet merged into the package). All moves were
+\texttt{joint\_pair\_move.py} or a copy of it, at speed 10--15, with the 1\textdegree{}
+lag guard on. ``Degrees'' below are joint degrees on the 67.82 scale that
+\texttt{joint\_move.JOINTS} uses, \textbf{not} wrist degrees; see the ratio subsection.
+
+\begin{caution}{C's input is now a roll sensor}
+C's driver (0x06) input goes low (\texttt{0x03}$\rightarrow$\texttt{0x01}, Dir) at
+\textbf{one spot in the gripper's roll}. The owner confirmed by eye that one full
+gripper turn ran between two trips. The tilt (up/down) endstops are still both on B.
+Moving C CCW while this input is low did nothing (0 counts) while B ran alone until the
+lag guard stopped both. So C's driver appears to block motion toward this input. Moving
+C CW backs off it. The limit setting has not been read back.
+\end{caution}
+
+\subsection{Loose belts: rolls that tilted the wrist down}
+\begin{itemize}
+    \item 20\textdegree{} roll and back, then six more rounds (\texttt{roll\_*},
+    \texttt{r1}--\texttt{r6}): C's input tripped on every return leg at a C raw count
+    that rose by 1.5--2.2\textdegree{} per round (2,072 $\rightarrow$ 35,136), and
+    cleared 0.4--1.0\textdegree{} into each out leg. I first read this as an input
+    unrelated to position. It was the wrist slipping relative to the motors.
+    \item The owner saw neither the tilt magnet nor its sensor move, but the wrist did move.
+    A paired ``roll'' C cw + B ccw (\texttt{rev\_full}) \textbf{tilted the wrist down}
+    and stopped on B's Dir sensor 59\textdegree{} in. The encoders stayed within
+    0.17\textdegree{} of each other the whole time, but the owner saw C's side moving
+    faster than B's. A 15\textdegree{} paired back-off did not clear B's sensor.
+    \textbf{C alone CCW lifts the wrist.} It cleared after 14.6\textdegree{} of C, and
+    80\textdegree{} of C raised it about 40\textdegree{}, roughly 2\textdegree{} of C
+    per degree of tilt.
+    \item The reverse pairing (C ccw + B cw, \texttt{roll30}) also tilted the wrist down
+    (owner stopped it at 11.9\textdegree{}). The next try rolled cleanly for
+    15.9\textdegree{} until C's input stopped it, then a longer run rolled for a while,
+    dropped onto B's Dir sensor at 33\textdegree{}, and needed 23.3\textdegree{} of C
+    alone to clear.
+    \item Cause, per the owner: \textbf{the wrist belts were too loose and skipped teeth.}
+    The motor-side encoders cannot see this. A skip lets that side stop driving, and the
+    wrist sags under its own weight in whichever direction is moving.
+\end{itemize}
+
+\subsection{After tightening the belts}
+The supply was cycled during the work, so the counts restart at 0 here.
+\begin{itemize}
+    \item 30\textdegree{} each way (\texttt{roll30\_tight*}): pure roll by eye, motors
+    within 0.17\textdegree{}, returned to within 11 counts of zero.
+    \item C ccw + B cw for 360\textdegree{} (\texttt{roll360}): C's input stopped it at
+    $+102.9$\textdegree{} (C raw 317,740). Continuing the same way (\texttt{roll360\_rest})
+    \textbf{C did not move at all}; B ran 1.0\textdegree{} alone and the lag guard stopped
+    both.
+    \item The other way, C cw + B ccw (\texttt{rev\_other}, \texttt{rev\_other2}): cleared
+    the input 2.6\textdegree{} in. At about 21\textdegree{} \textbf{C's motor slowed}
+    (21.07 $\rightarrow$ 21.80\textdegree{} while B did 1.5\textdegree{}) and the lag
+    guard tripped. That's a load spike seen on the motor-side encoder, consistent with C's
+    known CW catch. Resumed: clean to the next trip, motors within 0.69\textdegree{}.
+    \item \textbf{Trip to trip, one full gripper turn: 478,207 counts =
+    154.9\textdegree{}} (C raw 317,738 $\rightarrow$ $-160{,}469$). The two directions'
+    trips are exactly one turn apart ($+102.9$ and $-52.0$\textdegree{} from zero), so
+    it's one sensor position seen from both sides. Band width about 2.5--3\textdegree{}.
+    \item The owner saw a small dip afterwards, explained by two $\approx$1\textdegree{}
+    motor mismatches (B alone while C was blocked, and C's catch). Rolled 5\textdegree{}
+    off the sensor, then 2\textdegree{} of C alone to lift it.
+\end{itemize}
+
+\subsection{Wrist ratios (measured)}
+\begin{center}
+\begin{tabular}{lrl}
+\toprule
+\textbf{Motion} & \textbf{Measured} & \textbf{Note} \\ \midrule
+Roll, both motors & 154.9\textdegree{} per wrist turn & 29.2 motor rev per turn per motor \\
+                  & 1 wrist \textdegree{} $\approx$ 1,328 counts & script ``N\textdegree'' $\approx$ 2.32N\textdegree{} of roll \\
+Tilt, C alone     & $\approx$2\textdegree{} per wrist \textdegree{} & by eye (``about halfway'' after 40) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The Arctos docs list B and C at 1:67.82 but ArctosGUI's \texttt{gear\_ratios} uses
+33.91 for both (half), marked ``theoretical, untested''. The tilt figure is by eye;
+measure it against the two B sensors.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item I tagged C's input as unrelated to position before the loose belts were found,
+    and reported ``trip walking'' as a sensor fault. It was belt skip.
+    \item A repeat loop reported ``failed'' only because its last abort-check
+    \texttt{grep} returned 1.
+    \item \texttt{grep -v "t="} also hid the lag-guard message (it contains ``at t='');
+    filter on \texttt{"\^{}  t="}.
+    \item The owner said ``stop'' twice; I sent \texttt{0xF7} and coils-off to both first,
+    then stopped the script. Once the run had already stopped on B's sensor.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Calibrate the arm (see the calibration plan once agreed): home the roll on C's
+    input, approached from the C cw side.
+    \item Read back C's limit settings (\texttt{0x00 0x9E}, and the limit enable) without changing them.
+    \item Measure tilt per motor degree between B's En and Dir sensors with both motors.
+    \item Fix C's CW catch before relying on long C-cw rolls.
+    \item Put \texttt{--start-low} into \texttt{joint\_pair\_move.py}.
+\end{itemize}
+
+
+\section{2026-12-21 (late) --- Endstop pass, base frame, and all six joints calibrated}
+
+The owner's plan: hit every endstop in order and back off 5\textdegree, then home each
+joint on its sensor, move it by eye to the model's zero pose, and set the zero there with
+\texttt{0x92}. Every move ran at speed 30 or less (Y 25 at most: its gears slip above that),
+and the wrist always moved as a pair (both B and C) so a tilt did not roll it.
+
+\subsection{Endstop pass}
+\begin{center}
+\begin{tabular}{p{0.2\textwidth}p{0.42\textwidth}p{0.3\textwidth}}
+\toprule
+Joint & Result & Note \\
+\midrule
+Wrist roll (C input) & trip 111.6\textdegree{} into the roll, released 2.0\textdegree{} back & paired roll, speed 30 \\
+Wrist down (B Dir)   & trip 35.8\textdegree, released 2.5\textdegree & paired tilt \\
+Wrist up (B En)      & trip 73.9\textdegree, released 2.7\textdegree & paired tilt \\
+A                    & trip 4.97\textdegree, released 0.10\textdegree & one sensor \\
+Z                    & two sensors 125.7\textdegree{} apart; the CCW one needs 6.1\textdegree{} to clear & \\
+Y                    & CW sensor (IN\_1, io \texttt{0x0E}) releases in 1.7\textdegree & CCW sensor (io \texttt{0x0D}) tripped at 164.5\textdegree{} vs 158.2\textdegree, 12.7\textdegree{} to clear: gear slip suspected \\
+X                    & CW trip at 314.6\textdegree; unwinding CCW it tripped at 344.1\textdegree & sensor arc about 10\textdegree \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Base frame}
+The owner chose X's zero with the arm facing $+x$, toward X's motor. The URDF had X's motor
+pod at $+y$ and the arm at zero along $-y$, so both \texttt{arctos.xacro} files
+(\texttt{urdf/} and \texttt{urdf/base\_xyz/}) were changed: \texttt{base\_link} visual turned
+$-\pi/2$ about $z$, \texttt{X\_joint} origin turned $+\pi/2$, inertia moved to match. Checked
+with \texttt{check\_urdf}: the motor pod moved from $(0, 0.207, 0.07)$ to $(0.207, 0, 0.07)$ and
+the gripper at zero from $(0.002, -0.333, 0.568)$ to $(0.333, 0.002, 0.568)$. The SRDFs use an
+identity world$\to$\texttt{base\_link} joint and needed no change. Committed in
+\texttt{ros2\_arctos} as \texttt{e0b8b6a} on \texttt{dev}, with \texttt{rviz/arctos\_frame.rviz}
+(large \texttt{base\_link} axes); not pushed.
+
+\subsection{A's direction label}
+The owner reported that a move the scripts called ``ccw'' turned A clockwise as seen from A's
+motor looking toward the end effector. A's cw byte is now \texttt{0x80} in
+\texttt{joint\_move.JOINTS} and \texttt{joint\_move\_watch.py}. Results logged before this
+use the old label (old ``ccw'' = new ``cw''). The ROS \texttt{inverted} flag for A has not
+been changed yet.
+
+\subsection{Calibration recipes}
+Each zero is a fixed number of encoder counts from where the sensor trips, approached
+from the side listed. Zeros are lost at every power-off; \texttt{home\_all.py} repeats these.
+\begin{center}
+\begin{tabular}{p{0.08\textwidth}p{0.17\textwidth}p{0.24\textwidth}p{0.38\textwidth}}
+\toprule
+Joint & Zero pose & Approach to the sensor & Then \\
+\midrule
+X & arm facing $+x$ & CCW, speed 5, IN\_2 (io \texttt{0x0D}) & back off CW until clear; CW to trip $-$ 17,236 (28.05\textdegree) \\
+Y & upper arm vertical & CW, speed 10, IN\_1 (io \texttt{0x0E}) & back off CCW until clear; CCW to trip $-$ 304,250 (44.57\textdegree) \\
+Z & forearm horizontal & CW, speed 10, IN\_1 (io \texttt{0x02}) & back off CCW until clear; CCW to trip $+$ 582,571 (85.34\textdegree) \\
+A & owner's chosen roll & CW (new label), speed 10 & carry on CW through the sensor to trip $-$ 200,974 (92.0\textdegree) \\
+Wrist tilt & in line (``good enough for now'') & C cw + B cw to B's Dir & C ccw + B ccw: C $+$141,436, B $-$141,247 (45.8\textdegree) \\
+Wrist roll & the roll sensor itself & C ccw + B cw, speed 10 & zero B and C at the trip; park 5\textdegree{} off \\
+\bottomrule
+\end{tabular}
+\end{center}
+Repeatability: X's trip repeated within 0.01\textdegree, Y's within 0.02\textdegree, the
+roll sensor within 48 counts (0.016\textdegree). A's driver lets A move through its own
+triggered sensor, unlike C's. A's sensor is about 6.4\textdegree{} wide and flickers
+four times within 0.02\textdegree{} at its leading edge. With A at zero, B's Dir is the
+\emph{top} tilt sensor; Dir and En were 77.5\textdegree{} of paired travel apart.
+
+\subsection{\texttt{home\_all.py}}
+New in \texttt{arctos\_can\_control}. Runs the recipes above in order (X, Y, Z, A, wrist),
+asking before each joint (\texttt{--yes} skips that, \texttt{--only} picks joints,
+\texttt{--dry-run} prints the plan). It aborts, with \texttt{0xF7} to every joint and the coils
+off, on: a stall, a joint going silent, a search that reaches its cap with no trip, the wrong
+sensor tripping, B and C more than 1\textdegree{} apart, or a joint starting on a sensor (it
+does not guess which way is clear). It has not been run on the arm yet.
+
+\subsection{Gripper}
+Query, open (118\textdegree), close (100\textdegree{} then rest at 103\textdegree) and
+set 109\textdegree{} all replied on \texttt{0x17} with signature \texttt{A5} and the commanded
+angle, and the node stayed on the bus. The owner confirmed by eye that the jaws opened and
+closed, which settles the open question from 2026-11-20.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item C's CW catch stopped paired moves three times at the same C count ($\approx -57{,}160$
+    that power-up); a back-and-forward did not clear it. The owner freed it by hand twice.
+    \item I started homing Z when the owner meant X, and moved the wrist the wrong way twice
+    after an ambiguous ``back''. Each time the owner said stop and I sent \texttt{0xF7} first.
+    \item X was 8.4\textdegree{} off on a re-home after a power cycle (or hand move), and was redone from its sensor.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Run \texttt{home\_all.py} after the next power-up, one joint at a time, and watch it.
+    \item Mirror the real arm in RViz (encoders $\to$ \texttt{/joint\_states}) before commanding any
+    motion from ROS. This checks zero pose, directions and ratios together.
+    \item Fix the ROS \texttt{inverted} flags (A, and the Y/Z one from 2026-12-04).
+    \item Find and fix C's CW catch.
+    \item Recheck the wrist tilt zero (``good enough for now'') and Y's CCW sensor slip.
+\end{itemize}
+
+
+\section{2026-12-21 (night) --- RViz mirror, directions checked, and a safety layer}
+
+\subsection{RViz mirror}
+\texttt{joint\_state\_mirror.py} (new, read-only) polls the six encoders and the gripper at
+10\,Hz and publishes \texttt{/joint\_states}, so RViz shows the real arm. It sends only queries.
+Wrist mapping, from the paired runs: tilt $= (B - C)/2$ and roll $= (B + C)/2 \times 360/154.9$,
+both on the 67.82 scale. The owner checked every joint by eye with 10\textdegree{} out-and-back
+moves: X, Z, A and the roll matched; \textbf{Y and the wrist tilt were reversed} and are now
+flipped. The mapping lives in one place, \texttt{arm\_safety.raw\_to\_q}, and the mirror uses it.
+
+\subsection{The ROS driver is not safe to execute from RViz}
+\texttt{arctos\_moveit\_config}'s \texttt{demo.launch.py} loads
+\texttt{arctos\_interface/ArctosInterface}, the real CAN driver, not mock hardware. That driver adds
+old \texttt{zero\_position} offsets on top of today's zeros, marks every joint
+\texttt{inverted: true}, has \texttt{requires\_homing} on X/Y/Z, and drives B and C as independent
+joints with no differential. Nothing was executed through it.
+
+\subsection{Safety layer: \texttt{arm\_safety.py}}
+\texttt{joint\_move.py}, \texttt{joint\_pair\_move.py} and \texttt{joint\_endstop\_sweep.py} now call
+it before any motion frame. It refuses a move unless:
+\begin{enumerate}
+    \item \textbf{Positions are trusted.} The live counts must match the last record. The record
+    is kept in \texttt{\textasciitilde/.arctos\_arm\_state.json} and written by \texttt{home\_all.py}, by every
+    guarded move, or by \texttt{arm\_safety.py accept} after checking RViz. This catches a power cycle,
+    a hand move, or a move by an unguarded script.
+    \item \textbf{Soft limits} hold along the whole path (URDF degrees): X $-170\ldots{+25}$,
+    Y $-42\ldots{+120}$, Z $-82\ldots{+37}$, A $\pm 90$, tilt $-43\ldots{+29}$, roll $\pm 170$.
+    These sit a few degrees inside the endstops. A, X's CW side and the roll are guesses for the cables, to be confirmed.
+    \item \textbf{The surface:} every link from Link\_2 out, the gripper and both jaws included, stays
+    30\,mm above the base's underside.
+    \item \textbf{Self-collision:} non-adjacent bodies, base included, stay 15\,mm apart.
+\end{enumerate}
+The path is checked in steps of 1\textdegree{} or less, using the URDF's collision meshes sampled
+every 4\,mm. A bounding-box pre-test brings a check down to about 2\,ms. During a move, a joint
+that runs more than 1\textdegree{} past its soft limit is stopped. \texttt{--unhomed} skips
+every check, for homing and calibration only.
+
+Tested offline: X 10\textdegree{} allowed; X 40\textdegree{} CCW refused at +26\textdegree;
+Y 60\textdegree{} allowed; Y 110\textdegree{} refused (gripper within 24\,mm of the surface);
+tilt 60\textdegree{} refused at +30\textdegree. A probe at Y 60, Z 37 found the gripper
+against the base. Not covered: anything outside the URDF (table edge, stand, cables,
+objects, people), slip, and unguarded tools (old scratch scripts, the ROS driver). Three pairs
+already touch in the CAD at zero (gripper--Link\_4, gripper--Link\_5, Link\_4--Link\_6), so they
+can't be checked by distance.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item The owner's ``opposite direction for this'' arrived mid-run and I guessed the roll;
+    it was the tilt. Fixed after the owner clarified.
+    \item This repo's \texttt{.git} had 83 empty object files from the 12:07 commit
+    (\texttt{cba6cab}), probably from a crash while it was being written. The commit was already on
+    GitHub. With \texttt{.git} backed up first, the empty files were deleted and
+    \texttt{git fetch} restored them; \texttt{git fsck} is clean.
+    \item At the end of the session every driver went silent, with no bus errors, which usually means the supply was off.
+    \textbf{Today's zeros are gone}, so the arm needs \texttt{home\_all.py} before its next guarded move. The safety layer has not been tested on the live arm.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item First live \texttt{home\_all.py}, one joint at a time; then check \texttt{arm\_safety.py status}.
+    \item Confirm the cable limits (A, X, roll) and the 30/15\,mm margins.
+    \item Mock-hardware copy of the MoveIt config to plan in RViz without the real arm; then either a
+    guarded bridge or a fixed driver before executing on the arm.
+    \item C's CW catch; the wrist tilt zero (``good enough for now''); Y's CCW sensor slip.
+\end{itemize}
 
 \newpage
 \appendix

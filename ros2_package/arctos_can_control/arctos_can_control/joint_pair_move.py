@@ -17,6 +17,7 @@ import argparse, csv, signal, sys, time
 import can
 
 from joint_move import JOINTS, io_mask
+import arm_safety as safety
 
 CPR = 16384
 USTEP_REV = 3200.0
@@ -30,6 +31,8 @@ ap.add_argument("--leave-coils", choices=["on", "off"], default="off")
 ap.add_argument("--max-lag", type=float, default=1.0, metavar="DEG",
                 help="stop both if their progress differs by more than this (joint deg)")
 ap.add_argument("--csv", required=True)
+ap.add_argument("--unhomed", action="store_true",
+                help="skip arm_safety's limit and collision checks (homing/calibration only)")
 a = ap.parse_args()
 
 bus = can.interface.Bus(channel="can0", interface="socketcan")
@@ -88,6 +91,22 @@ def on_signal(*_):
 signal.signal(signal.SIGINT, on_signal)
 signal.signal(signal.SIGTERM, on_signal)
 
+def q3(_bus, i, op):
+    return query(i, op, 0.25)
+
+
+trusted = False
+try:
+    raw_start, _ = safety.guard_move(
+        bus, q3, {j["name"]: safety.signed_counts(j["name"], j["d"], j["target"] / (CPR / 360.0 * j["gear"]))
+                  for j in joints}, allow_untrusted=a.unhomed)
+except safety.Unsafe as e:
+    bus.shutdown()
+    sys.exit(f"*** REFUSED by arm_safety: {e}")
+trusted = not a.unhomed
+if a.unhomed:
+    print("*** --unhomed: NO limit, surface or self-collision checks on this move. Watch the arm.", flush=True)
+
 f = open(a.csv, "w", newline="")
 w = csv.writer(f)
 w.writerow(["t"] + [f"{j['name']}_{k}" for j in joints for k in ("raw", "deg", "io")])
@@ -141,6 +160,13 @@ try:
                 stop_all(f"{j['name']} HARD STALL at t={now - t0:.2f}s "
                          f"{(raw - j['p0']) * 360.0 / CPR / j['gear']:+.3f} deg")
                 break
+        if trusted and not stopped and all("raw" in j for j in joints):
+            live = dict(raw_start)
+            for j in joints:
+                live[j["name"]] = j["raw"]
+            why = safety.live_limit_problem(live, raw_start)
+            if why:
+                stop_all(f"SOFT LIMIT: {why}")
         # Lag abort: in a differential, one joint moving while the other is stuck
         # drives the wrist through a motion nobody commanded. Stop both as soon as
         # their progress (in joint degrees) differs by more than --max-lag.
@@ -173,5 +199,7 @@ finally:
         for j in joints:
             send(j["id"], [0xF3, 0x00])
     f.close()
+    if trusted:
+        safety.after_move(bus, q3, f"joint_pair_move {a.j1} {a.d1} {a.deg1} {a.j2} {a.d2} {a.deg2}", True)
     bus.shutdown()
     print(f"coils {'off' if a.leave_coils == 'off' or stopped else 'LEFT ON'}. CSV: {a.csv}", flush=True)

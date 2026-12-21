@@ -23,18 +23,24 @@ upstream `ros2_arctos` repository — everything here is built on top of it.
 | **X** | 57D | 13.5:1 | one, on `IN_2` | ✅ 0.04° | **Never send `GoHome`** — `IN_1` is empty, so it would never stop |
 | **Y** | 57D | 150:1 | two | ✅ 0.00° | Gears slip above speed 25; 158.24° envelope |
 | **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope; first homed 2026-12-04 (`IN_1` clockwise) |
-| **A** | 42D | 48:1 | **one**, S pole on `Dir`, remapped | ✅ 0.002° | 2026-12-21: bad sensor connection fixed; S-pole edge clean and repeatable (≈0.2–0.3° hysteresis). Not homed yet |
+| **A** | 42D | 48:1 | **one**, S pole on `Dir`, remapped | ✅ 0.002° | Homed 2026-12-21: zero is 92.0° CW past the trip; A passes through its own sensor. **cw label flipped 2026-12-21** (cw = clockwise seen from A's motor toward the gripper) |
 | **B** | 42D | 67.82:1 | **both wrist sensors**: `En` and `Dir`, remapped | ✅ 0.004° | Both wrist endstops report here, whichever motor drives the wrist (C has none). Belt-on with C: stick-slip when B moves alone |
-| **C** | 42D | 67.82:1 | none (wrist sensors are on B) | ⚠️ | Belt on. Intermittent hard CW catches (some 1 motor rev apart); ran clean after a power cycle. Dir-sensor edge drifts 0.7–0.9° per approach cycle in C's counts: belt/pulley slip suspected |
-| **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118° |
+| **C** | 42D | 67.82:1 | **roll sensor** on `Dir` (once per gripper turn); tilt sensors are on B | ⚠️ | 2026-12-21: belts were loose and skipped teeth (fixed). One gripper turn = 154.9° on the 67.82 scale. Driver blocks C ccw while the roll input is low. Intermittent CW catch remains |
+| **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118°; jaws seen opening and closing 2026-12-21 |
 
 Motion figures are round-trip return error over a 30° cycle under real load.
 All six direction mappings are confirmed; all four 42Ds have limit port remap enabled.
 
-**Next up:** mark C's belt and pulleys and repeat the wrist Dir-sensor cycles to confirm slip; find
-the En edge by driving the wrist; measure roll per paired motor degree, then a 360° roll; home A on
-its S-pole edge; settle the Y/Z direction flag and flip A's (ROS config); fix the ROS driver's
-hard-coded speed and wrist mixing. See the 2026-12-21 log entry.
+**As of 2026-12-21 (late):** all six joints are calibrated to the URDF's zero pose (base frame:
++x toward X's motor). `home_all.py` repeats the homing after each power-up. The RViz mirror
+(`joint_state_mirror.py`) shows the real arm, with every joint's direction checked by eye. Every
+guarded move now goes through `arm_safety.py`, which checks joint limits, the surface and
+self-collision. **Zeros are lost at power-off; re-home first.**
+
+**Next up:** first live run of `home_all.py`, one joint at a time; confirm the cable limits (A, X,
+roll) in `arm_safety.SOFT_LIMITS`; fix C's CW catch; fix the ROS driver (old offsets, `inverted`
+flags, no wrist differential) before executing anything from MoveIt. **Its demo launch drives the
+real CAN driver, not mock hardware.** See the 2026-12-21 log entries.
 
 **For any wrist move, watch B's IO byte**, even when only C is moving: both wrist endstops are wired
 to B's driver.
@@ -218,6 +224,9 @@ All in `ros2_package/arctos_can_control/arctos_can_control/`.
 | `joint_calibrate.py` | Endstop-to-endstop travel, both ends at one speed. |
 | `joint_roundtrip.py` | Out-and-back across joints; reports return error. |
 | `joint_pair_move.py` | Two joints at once (the B/C wrist), shared stall/endstop/lag aborts. |
+| `home_all.py` | Home every joint to the calibrated zero pose after a power-up; asks before each joint. `--dry-run` shows the plan. |
+| `arm_safety.py` | The safety check every guarded move goes through: trusted positions, soft limits, surface, self-collision (from the URDF meshes). `status`, `check`, `accept`. |
+| `joint_state_mirror.py` | Read-only: encoders to `/joint_states`, so RViz shows the real arm. |
 | `joint_dense_cycle.py` | One-process CW/CCW cycle logging ~170 Hz to CSV. |
 | `joint_hitch_period.py` | Finds speed dips in that CSV and the rotation period they lock to. |
 
@@ -229,7 +238,7 @@ All in `ros2_package/arctos_can_control/arctos_can_control/`.
 | `joint_endstop_dwell.py` | Timestamps each edge; says whether a trigger is solid or chattering. |
 | `joint_io_diff.py` | Sweeps every read-only register with a magnet off then on — for when an endstop appears nowhere. |
 | `joint_magnet_probe.py` | Whether an external magnet disturbs the encoder. |
-| `joint_endstop_sweep.py` | Slow move that stops the instant either sensor triggers (refuses to start on one); `--backoff` to leave a sensor; `--io-of 0x05` for the wrist. |
+| `joint_endstop_sweep.py` | Slow move that stops the instant either sensor triggers (refuses to start on one); `--backoff` to leave a sensor; `--io-of 0x05` for the wrist. Sweeps onto sensors pass the soft limits, so they need `--unhomed`. |
 | `joint_io_watch.py` | Read-only IO watch that also reports when the driver drops off the bus. |
 
 **Diagnostics and history**

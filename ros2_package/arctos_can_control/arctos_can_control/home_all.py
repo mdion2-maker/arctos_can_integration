@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Home every joint to the zero pose chosen on 2026-12-21, after a power-up.
+
+    python3 home_all.py                  # all joints, asks before each one
+    python3 home_all.py --only x y       # just X and Y
+    python3 home_all.py --dry-run        # print the plan, move nothing
+
+The encoders reset to 0 at every power-up, wherever the arm happens to be, so the
+zeros set by hand that evening are gone after a power cycle. This script repeats
+them: for each joint it creeps onto that joint's endstop from the same side as
+when the zero was chosen, measures where the sensor trips, moves a fixed number
+of encoder counts from that trip to the chosen pose, and sets the zero there
+(0x92, SET_AXIS_ZERO). The offsets are in counts, measured that evening
+(Engineering Log, 2026-12-21 calibration section).
+
+Zero pose (the URDF's all-zero pose, base frame +x toward X's motor):
+    X  arm facing +x        Y  upper arm vertical      Z  forearm horizontal
+    A  chosen forearm roll  wrist in line with the forearm, gripper roll on C's sensor
+
+Order: X, Y, Z, A, then the wrist (B and C together). Each joint asks first
+unless --yes is given; answer anything but "y" to skip it.
+
+Safety, all on:
+  * 0xF7 to every joint on any abort, Ctrl-C or SIGTERM, then coils off.
+  * Stall abort: under 50 counts of progress in 2 s while a move is running.
+  * A search that reaches its cap without tripping its sensor aborts the run
+    rather than zeroing in the wrong place.
+  * Wrist moves drive B and C together and stop both if their progress differs
+    by more than 1 joint degree (one motor alone rolls or tilts the wrist).
+    C has an intermittent catch driving CW; when it grabs, this guard is what
+    trips, and the run stops for you to free it by hand.
+  * Every joint is polled for a reply on every loop; a joint that goes silent
+    (driver reset or supply cut) aborts the run.
+
+What it cannot see: the encoders are on the motors, so a slipping gear or belt
+is invisible. Y's gears slip above speed 25, and the wrist belts skipped teeth
+when they were loose. Watch the first runs.
+"""
+import argparse
+import signal
+import sys
+import time
+
+import can
+
+from joint_move import JOINTS
+import arm_safety as safety
+
+CPR = 16384          # encoder counts per motor turn
+USTEP_REV = 3200     # pulses per motor turn (16 microsteps)
+
+# --- the recipes (counts on each joint's own encoder) -------------------------
+# X: CCW approach (raw counts rise), trip, back off CW until clear, then CW to
+#    trip - 17236 (28.05 deg).
+# Y: CW approach (raw rises), trip on IN_1, back off CCW until clear, then CCW to
+#    trip - 304250 (44.57 deg).
+# Z: CW approach (raw falls), trip on IN_1, back off CCW until clear, then CCW to
+#    trip + 582571 (85.34 deg).
+# A: CW approach (new label: clockwise seen from A's motor toward the end
+#    effector; raw falls), trip, carry on CW through the sensor to trip - 200974
+#    (92.0 deg). A's driver lets it pass its own sensor.
+# Wrist tilt: C cw + B cw until B's Dir input (bit 1) trips, then C ccw + B ccw to
+#    C trip + 141436, B trip - 141247 (45.8 deg).
+# Wrist roll: from there, C ccw + B cw at speed 10 until C's roll input trips;
+#    zero both B and C at the trip; park 5 deg off it (C cw + B ccw).
+X_OFF, Y_OFF, Z_OFF, A_OFF = 17236, 304250, 582571, 200974
+TILT_C_OFF, TILT_B_OFF = 141436, -141247
+ROLL_PARK_DEG = 5.0
+LAG_LIMIT_DEG = 1.0
+
+IDLE = 0b11
+ALL_IDS = (0x01, 0x02, 0x03, 0x04, 0x05, 0x06)
+
+
+class Abort(Exception):
+    pass
+
+
+ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+ap.add_argument("--only", nargs="+", choices=["x", "y", "z", "a", "wrist"],
+                help="home only these (default: all, in order)")
+ap.add_argument("--yes", action="store_true", help="do not ask before each joint")
+ap.add_argument("--dry-run", action="store_true", help="print the plan and exit")
+args = ap.parse_args()
+
+ORDER = ["x", "y", "z", "a", "wrist"]
+todo = [j for j in ORDER if args.only is None or j in args.only]
+
+if args.dry_run:
+    print("Plan (nothing will move):")
+    plan = {
+        "x": "creep CCW (speed 5) to the sensor, back off CW until clear, CW to trip-17236 counts, zero",
+        "y": "creep CW (speed 10) to IN_1, back off CCW until clear, CCW to trip-304250 counts, zero",
+        "z": "creep CW (speed 10) to IN_1, back off CCW until clear, CCW to trip+582571 counts, zero",
+        "a": "creep CW (speed 10) to the sensor, carry on CW to trip-200974 counts, zero",
+        "wrist": "tilt C cw+B cw (speed 15) to B's Dir, back to C+141436/B-141247, "
+                 "roll C ccw+B cw (speed 10) to C's sensor, zero B and C, park 5 deg off",
+    }
+    for j in todo:
+        print(f"  {j:5s}: {plan[j]}")
+    sys.exit(0)
+
+bus = can.interface.Bus(channel="can0", interface="socketcan")
+
+
+def send(i, d):
+    bus.send(can.Message(arbitration_id=i, data=d + [(i + sum(d)) & 0xFF], is_extended_id=False))
+
+
+def query(i, op, timeout=0.05):
+    while bus.recv(0.0) is not None:
+        pass
+    send(i, [op])
+    end = time.time() + timeout
+    while time.time() < end:
+        r = bus.recv(max(0.0, end - time.time()))
+        if r is not None and r.arbitration_id == i and r.data[0] == op:
+            if len(r.data) == 8:
+                return int.from_bytes(r.data[1:7], "big", signed=True)
+            return r.data[1]
+    return None
+
+
+def pos(i):
+    p = query(i, 0x31, 0.25)
+    if p is None:
+        raise Abort(f"0x{i:02X} did not answer a position query")
+    return p
+
+
+def io(i):
+    v = query(i, 0x34, 0.25)
+    if v is None:
+        raise Abort(f"0x{i:02X} did not answer an IO query")
+    return v & IDLE
+
+
+def stop_all():
+    for _ in range(2):
+        for i in ALL_IDS:
+            send(i, [0xF7])
+        time.sleep(0.03)
+
+
+def coils(ids, on):
+    for i in ids:
+        send(i, [0xF3, 1 if on else 0])
+
+
+def on_signal(*_):
+    stop_all()
+    coils(ALL_IDS, False)
+    print("\n*** stopped by signal: 0xF7 and coils off sent to all joints", flush=True)
+    sys.exit(1)
+
+
+signal.signal(signal.SIGINT, on_signal)
+signal.signal(signal.SIGTERM, on_signal)
+
+
+def info(name):
+    cid, gear, _board, cw, _remap, _maxs = JOINTS[name]
+    return cid, gear, cw
+
+
+def start_move(cid, dirbyte, speed, pulses):
+    pulses = max(1, min(int(round(pulses)), 0xFFFFFF))
+    send(cid, [0xFD, dirbyte | ((speed >> 8) & 0x0F), speed & 0xFF, 2,
+               (pulses >> 16) & 0xFF, (pulses >> 8) & 0xFF, pulses & 0xFF])
+
+
+def run(moves, stop_when=None, label=""):
+    """Run one or two simultaneous moves to completion.
+
+    moves: list of dict(id, gear, dirbyte, speed, counts) -- counts is the
+    distance to travel (positive). stop_when(ios) -> reason or None, checked on
+    every IO poll; ios maps CAN ID -> masked IO byte for every ID listed in
+    moves plus 0x05 (the wrist sensors) when a wrist motor moves.
+    Returns (reason or None, {id: final raw}).
+    """
+    ids = [m["id"] for m in moves]
+    io_ids = sorted(set(ids) | ({0x05} if set(ids) & {0x05, 0x06} else set()))
+    p0 = {m["id"]: pos(m["id"]) for m in moves}
+    coils(ids, True)
+    time.sleep(0.3)
+    for m in moves:
+        start_move(m["id"], m["dirbyte"], m["speed"], m["counts"] * USTEP_REV / CPR)
+    t0 = time.time()
+    hist = {i: [(t0, p0[i])] for i in ids}
+    last_seen = {i: t0 for i in ALL_IDS}
+    expect_s = max(m["counts"] / CPR / m["speed"] * 60 for m in moves)
+    reason = None
+    n = 0
+    while reason is None:
+        now = time.time()
+        done = True
+        prog = []
+        for m in moves:
+            i = m["id"]
+            p = query(i, 0x31)
+            if p is None:
+                if now - last_seen[i] > 1.0:
+                    reason = f"0x{i:02X} silent for over 1 s (driver reset or supply cut?)"
+                continue
+            last_seen[i] = now
+            hist[i].append((now, p))
+            moved = abs(p - p0[i])
+            prog.append(moved * 360 / CPR / m["gear"])
+            if moved < m["counts"] - 30:
+                done = False
+                old = [h for h in hist[i] if now - h[0] >= 2.0]
+                if now - t0 > 3.0 and old and abs(p - old[-1][1]) < 50:
+                    reason = f"0x{i:02X} stalled at raw {p}"
+        if reason:
+            break
+        if len(moves) == 2 and len(prog) == 2 and abs(prog[0] - prog[1]) > LAG_LIMIT_DEG:
+            reason = (f"LAG: 0x{ids[0]:02X} {prog[0]:.2f} vs 0x{ids[1]:02X} {prog[1]:.2f} deg "
+                      f"(C's CW catch?)")
+            break
+        if stop_when is not None and n % 2 == 0:
+            ios = {}
+            for i in io_ids:
+                v = query(i, 0x34)
+                if v is not None:
+                    ios[i] = v & IDLE
+            r = stop_when(ios)
+            if r:
+                stop_all()
+                time.sleep(0.2)
+                coils(ids, False)
+                return r, {i: pos(i) for i in ids}
+        if n % 20 == 0:
+            for i in ALL_IDS:
+                if i not in ids and query(i, 0x31) is not None:
+                    last_seen[i] = now
+                elif i not in ids and now - last_seen[i] > 2.0:
+                    reason = f"0x{i:02X} stopped answering"
+        if done:
+            time.sleep(0.4)
+            coils(ids, False)
+            return None, {i: pos(i) for i in ids}
+        if now - t0 > expect_s + 20:
+            reason = "timeout"
+        n += 1
+    stop_all()
+    coils(ids, False)
+    raise Abort(f"{label}: {reason}")
+
+
+def deg_counts(gear, deg):
+    return deg * gear / 360 * CPR
+
+
+def single(name, direction, counts, speed, stop_when=None, label=""):
+    cid, gear, cw = info(name)
+    d = cw if direction == "cw" else cw ^ 0x80
+    return run([dict(id=cid, gear=gear, dirbyte=d, speed=speed, counts=counts)], stop_when, label)
+
+
+def tripped(cid):
+    return lambda ios: f"trip io=0x{ios[cid]:02X}" if cid in ios and ios[cid] != IDLE else None
+
+
+def cleared(cid):
+    return lambda ios: "clear" if ios.get(cid) == IDLE else None
+
+
+def set_zero(ids):
+    for i in ids:
+        while bus.recv(0.0) is not None:
+            pass
+        send(i, [0x92])
+        end = time.time() + 0.5
+        ok = False
+        while time.time() < end:
+            r = bus.recv(0.05)
+            if r is not None and r.arbitration_id == i and r.data[0] == 0x92:
+                ok = len(r.data) > 1 and r.data[1] == 1
+                break
+        time.sleep(0.1)
+        p = pos(i)
+        if not ok or abs(p) > 5:
+            raise Abort(f"0x{i:02X}: SET_AXIS_ZERO not confirmed (ok={ok}, raw now {p})")
+
+
+def goto_raw(name, target, speed, label):
+    cid, gear, cw = info(name)
+    now = pos(cid)
+    delta = target - now
+    if abs(delta) < 10:
+        return now
+    # Which way is "raw rising" for this joint: established per joint in its recipe.
+    rising_dir = RAW_RISING[name]
+    direction = rising_dir if delta > 0 else ("ccw" if rising_dir == "cw" else "cw")
+    _r, fin = single(name, direction, abs(delta), speed, label=label)
+    return fin[cid]
+
+
+# Raw count direction per joint (from the 2026-12-21 runs).
+RAW_RISING = {"x": "ccw", "y": "cw", "z": "ccw", "a": "ccw"}
+
+
+def home_simple(name, approach, back, off_sign, off, speed, move_speed, search_deg, bit):
+    """bit: the IO bit (after masking) that goes low on the home sensor."""
+    cid, gear, _ = info(name)
+    label = name.upper()
+    if io(cid) != IDLE:
+        raise Abort(f"{label}: starting on a sensor (io=0x{io(cid):02X}). Move it off by hand or "
+                    f"with joint_move.py first -- which way is clear depends on which sensor it is")
+    r, fin = single(name, approach, deg_counts(gear, search_deg), speed, tripped(cid), label)
+    if r is None:
+        raise Abort(f"{label}: no sensor within {search_deg} deg -- not zeroing")
+    got = io(cid)
+    if got & bit:
+        raise Abort(f"{label}: a different sensor tripped (io=0x{got:02X}, expected bit 0x{bit:02X} low)"
+                    f" -- not zeroing")
+    trip = fin[cid]
+    print(f"  {label}: tripped at raw {trip}")
+    if back is not None:
+        r, _ = single(name, back, deg_counts(gear, 30), speed, cleared(cid), label)
+        if r is None:
+            raise Abort(f"{label}: sensor did not clear within 30 deg")
+    target = trip + off_sign * off
+    fin = goto_raw(name, target, move_speed, label)
+    print(f"  {label}: at raw {fin} (target {target}); zeroing")
+    set_zero([cid])
+    print(f"  {label}: homed")
+
+
+def home_wrist():
+    b_id, b_gear, b_cw = info("b")
+    c_id, c_gear, c_cw = info("c")
+
+    def pair(c_dir, b_dir, deg, speed, stop_when, label):
+        cnt = deg_counts(b_gear, deg)
+        return run([dict(id=c_id, gear=c_gear, dirbyte=c_cw if c_dir == "cw" else c_cw ^ 0x80,
+                         speed=speed, counts=cnt),
+                    dict(id=b_id, gear=b_gear, dirbyte=b_cw if b_dir == "cw" else b_cw ^ 0x80,
+                         speed=speed, counts=cnt)], stop_when, label)
+
+    # B's io byte: Dir low -> 0x01 (bit 1 cleared), En low -> 0x02 (bit 0 cleared).
+    dir_trip = lambda ios: "Dir" if (ios.get(b_id, IDLE) & 0b10) == 0 else None
+    en_trip = lambda ios: "En (wrong sensor)" if (ios.get(b_id, IDLE) & 0b01) == 0 else None
+    roll_trip = lambda ios: "roll" if ios.get(c_id, IDLE) != IDLE else None
+
+    if io(b_id) != IDLE or io(c_id) != IDLE:
+        raise Abort(f"wrist: starting on a sensor (B io=0x{io(b_id):02X}, C io=0x{io(c_id):02X}). "
+                    "Move it off first with joint_pair_move.py (tilt: both the same way; roll: opposite)")
+
+    def dir_or_wrong(ios):
+        return en_trip(ios) or dir_trip(ios)
+
+    r, fin = pair("cw", "cw", 120, 15, dir_or_wrong, "wrist tilt")
+    if r != "Dir":
+        raise Abort(f"wrist: tilt search ended with {r!r}, expected B's Dir -- not zeroing")
+    print(f"  wrist: Dir tripped at C {fin[c_id]}, B {fin[b_id]}")
+    c_t, b_t = fin[c_id] + TILT_C_OFF, fin[b_id] + TILT_B_OFF
+    deg = abs(TILT_C_OFF) * 360 / CPR / c_gear
+    pair("ccw", "ccw", deg, 10, None, "wrist to tilt zero")
+    print(f"  wrist: at tilt zero (C {pos(c_id)} target {c_t}, B {pos(b_id)} target {b_t})")
+
+    r, fin = pair("ccw", "cw", 160, 10, roll_trip, "wrist roll")
+    if r != "roll":
+        raise Abort("wrist: no roll sensor within 160 deg (about one gripper turn) -- not zeroing")
+    print(f"  wrist: roll sensor tripped at C {fin[c_id]}, B {fin[b_id]}; zeroing B and C")
+    set_zero([b_id, c_id])
+    pair("cw", "ccw", ROLL_PARK_DEG, 10, None, "wrist park")
+    print(f"  wrist: homed; parked {ROLL_PARK_DEG} deg off the roll sensor")
+
+
+STEPS = {
+    "x": lambda: home_simple("x", "ccw", "cw", -1, X_OFF, 5, 5, 360, 0b10),
+    "y": lambda: home_simple("y", "cw", "ccw", -1, Y_OFF, 10, 20, 170, 0b01),
+    "z": lambda: home_simple("z", "cw", "ccw", +1, Z_OFF, 10, 20, 135, 0b01),
+    "a": lambda: home_simple("a", "cw", None, -1, A_OFF, 10, 15, 200, 0b10),
+    "wrist": home_wrist,
+}
+
+def _q(_bus, i, op):
+    return query(i, op, 0.25)
+
+
+homed = []
+try:
+    for name in ALL_IDS:
+        if query(name, 0x31, 0.25) is None:
+            raise Abort(f"0x{name:02X} not answering -- is the supply on?")
+    trusted_before = safety.trust_problem(safety.read_all(bus, _q)) is None
+    print("NOTE: homing moves run WITHOUT arm_safety's collision checks (positions mean nothing "
+          "until homed).\n      Before each joint, make sure the arm has room: e.g. upper arm "
+          "roughly upright, wrist clear of the table.")
+    for j in todo:
+        if not args.yes:
+            ans = input(f"Home {j.upper()}? Make sure it has room to move. [y/N] ").strip().lower()
+            if ans != "y":
+                print(f"  {j.upper()}: skipped")
+                continue
+        print(f"== {j.upper()}")
+        STEPS[j]()
+        homed.append(j)
+    if set(homed) == set(ORDER) or (homed and trusted_before):
+        safety.record(safety.read_all(bus, _q), "home_all " + " ".join(homed))
+        print("Done. Positions recorded as trusted; guarded moves are allowed. "
+              "Zeros hold until the next power-off.")
+    else:
+        print("Done, but not every joint was homed this run and the earlier positions were not "
+              "trusted, so guarded moves will still refuse. Home the rest, or check RViz and run "
+              "arm_safety.py accept.")
+except Abort as e:
+    stop_all()
+    coils(ALL_IDS, False)
+    print(f"*** ABORT: {e}\n    0xF7 and coils off sent to all joints.", flush=True)
+    sys.exit(1)
+finally:
+    bus.shutdown()
