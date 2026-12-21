@@ -7,6 +7,8 @@
 \usepackage{hyperref}
 \usepackage{listings}
 \usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
 
 % Define clean styling for code listings
 \definecolor{codegreen}{rgb}{0,0.6,0}
@@ -1781,6 +1783,1557 @@ first, in September.
     \item Joint C has not had a motion test yet. Remember it is half a
     differential wrist, so driving it alone produces a blend of both wrist axes.
     \item Flex each harness while watching \texttt{0x34}, still outstanding.
+\end{itemize}
+
+\section{2026-10-30 (continued) --- Joint A at 90\textdegree{}, Joint C at 360\textdegree{}, and Joint B's gears are slipping}
+\label{sec:session-2026-10-30-slip}
+
+\subsection{Joint A: 90\textdegree{} under load}
+Commanded 90\textdegree{}, delivered \textbf{90.016\textdegree{}} --- 0.018\%
+error, steady at 3.13\textdegree{}/s throughout, endstops idle, no stall. A's
+longest move under load by six times, and it held the same accuracy as its
+bare-motor results.
+
+\subsection{Joint C: a full turn each way, and no back-driving}
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+360\textdegree{} clockwise & $-359.995$\textdegree{} \\
+360\textdegree{} back      & $+359.995$\textdegree{} \\
+round-trip error & \textbf{1 count, 0.0003\textdegree{}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Both legs identical to three decimals across 67.82 motor revolutions each way.
+
+\textbf{Joint B's encoder stayed at exactly \texttt{raw = 0} throughout}, with
+B's coils off. So C's motion goes into the output rather than back-driving its
+idle differential partner --- a real possibility that needed checking, now ruled
+out across a full rotation in both directions.
+
+The gripper was exercised afterwards: \texttt{CMD\_OPEN} to 118\textdegree{},
+\texttt{CMD\_CLOSE} back to 103\textdegree{} with its back-off working, both
+acknowledged. It survived C's 720\textdegree{} of travel unaffected.
+
+\subsection{All coils off: the joints hold themselves}
+Disabling every joint's coils produced almost no movement --- the largest was Z
+at 0.020\textdegree{}, the rest one to five encoder counts. At ratios from 48:1
+to 150:1 the drivetrains are self-locking against the arm's weight at this pose,
+so the gravity-drop that \texttt{--leave-coils on} exists to prevent did not
+occur. \textbf{This is pose-dependent and should not be generalised} to a fully
+extended arm.
+
+\subsection{Joint B: the gears are slipping}
+B consumed most of the session and produced a long trail of wrong conclusions.
+The resolution came from the machine's owner, not from the data: \emph{the motor
+was moving but the gears were not}.
+
+\begin{caution}{This is the Joint Y failure mode, and it was already in this log}
+The encoder sits on the motor shaft, upstream of the reduction. Slipping gears
+produce a \emph{flawless} trace --- B's last hands-off test tracked
+3.53\textdegree{}/s against a commanded 3.54 and delivered ``20.006\textdegree{}
+of 20'' --- for an output going nowhere. Slip also \emph{unloads} the motor, so
+no stall, torque or position-error heuristic fires.
+
+Every symptom fits once this is assumed:
+\begin{itemize}
+    \item perfect encoder tracking --- the encoder reads the motor, which is fine
+    \item ``moves easily by hand'' --- the output is effectively disconnected
+    \item needs a hand to actually move --- the gears transmit no torque
+    \item 10.0 $\rightarrow$ 4.7 $\rightarrow$ 3.7 $\rightarrow$ 1.0\textdegree{}
+          --- progressively worse slip, not the heat it was attributed to
+\end{itemize}
+
+The warning is already recorded in this log from the Joint Y session, and it was
+walked past anyway in favour of phase connections, lubrication, thermal limits
+and stall-detector tuning. \textbf{When a joint's telemetry is immaculate and the
+expected physical consequence never arrives, suspect the coupling between motor
+and output before anything else.}
+\end{caution}
+
+\subsection{What was chased before getting there}
+Recorded so it is not repeated. Each was eliminated, and none was the cause:
+remap state, work mode, \texttt{En} active level both polarities, the
+\texttt{IN\_1} terminal, every driver on the bus watched at once, working
+current at 1200 and 1600\,mA, lubrication, stall-detector patience, and a
+thermal theory that survived two rounds of evidence before the owner's
+observation retired it.
+
+Two of those produced genuine tooling fixes, which stand regardless: the stall
+detector no longer fires during acceleration or deceleration ramps, and a stall
+now means \emph{unable to move} rather than \emph{moving slowly}.
+
+\begin{caution}{A hand on the joint invalidates the trace}
+Nine consecutive ``perfect'' 10\textdegree{} break-in cycles were recorded and
+briefly written up as proof that B's problem was thermal and solved by duty
+cycling. The owner was physically assisting the joint through each one.
+\textbf{State explicitly whether hands are on or off before reading any motion
+result}, and treat a result gathered during manual assistance as no result at
+all.
+\end{caution}
+
+\subsection{What to look for in B's gearbox}
+Nothing on the CAN side can distinguish these; it needs opening up.
+\begin{itemize}
+    \item \textbf{Stripped or rounded teeth} on the cycloidal gears. Most likely:
+    B was stalled dozens of times during this session and overheated once, and
+    printed gears shed teeth under repeated stall loading.
+    \item \textbf{A loose hub or grub screw} where a gear meets its shaft ---
+    identical symptoms, far easier fix.
+    \item \textbf{A gear walked off its pin} or a lost retaining feature.
+\end{itemize}
+
+\textbf{No further driving of B is worthwhile.} If teeth are already damaged,
+each additional stall cycle worsens them.
+
+\subsection{State of the arm}
+Five joints and the gripper are verified under load: X 0.04\textdegree{},
+Y 0.000\textdegree{}, Z 0.007\textdegree{}, A 0.002\textdegree{} (and
+90.016\textdegree{} on a 90\textdegree{} command), C 0.0003\textdegree{} (and a
+360\textdegree{} round trip). All six direction mappings confirmed, all four 42Ds
+remapped, all endstops verified, bus clean. \textbf{B is the only outstanding
+item, and it is mechanical.}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Open B's gearbox and inspect for the three causes above.
+    \item Drive B's two motors \emph{together} once repaired --- co-rotated and
+    counter-rotated --- since the differential wrist's real behaviour has never
+    been tested, and which combination produces which end-effector motion is
+    still unestablished.
+    \item Flex each harness while watching \texttt{0x34}, still outstanding.
+\end{itemize}
+
+\section{2026-11-13 --- Joint B driven continuously: it jammed on its old belt fit, ran clean with the belt off, and cycled cleanly once the belt was refitted}
+\label{sec:session-2026-11-13-b-continuous}
+
+B was driven against the previous entry's advice that no further driving was
+worthwhile, on the owner's request. The aim was continuous motion in one direction
+at constant speed, stopped on command.
+
+\subsection{Method}
+\texttt{joint\_move.py} only makes bounded moves, so a scratch script drove B in
+speed mode (\texttt{0xF6}) and polled \texttt{0x31} and \texttt{0x34} every
+$\sim$0.1\,s. It stopped with \texttt{0xF7} and then coils off on any of: an operator
+stop, an endstop edge, or a stall. A stall meant under 1\% of expected travel over a
+5\,s window, after an 8\,s grace period. The 5\,s window matches
+\texttt{--stall-window 5} from the previous entry and is long enough for B's
+$\sim$2.9\,s stick phase. Speed was 10 (0.885\textdegree{}/s at the joint), except
+where noted. The script is not in the repository.
+
+\subsection{The runs}
+Times are approximate. Every power cycle resets the encoder, so travel is measured
+from each run's own start. Raw values are not comparable across runs separated by a
+power cycle.
+
+\begin{center}
+\begin{tabular}{rllrrl}
+\toprule
+\# & Start & Dir & Belt & Travel & Ended by \\
+\midrule
+1 & 16:32 & CW  & unconfirmed & $+94.03$\textdegree{}  & operator stop \\
+2 & 16:42 & CW  & on          & $+4.27$\textdegree{}   & stall \\
+3 & 16:43 & CCW & on          & $-29.01$\textdegree{}  & stall \\
+4 & 16:46 & CCW & on          & $-0.06$\textdegree{}   & stall \\
+5 & 16:47 & CW  & on          & $+1.12$\textdegree{}   & stall \\
+6 & 16:50 & CW  & on          & $+0.67$\textdegree{}   & stall \\
+7 & 17:04 & CW  & off         & $+46.27$\textdegree{}  & operator stop \\
+8 & 17:12 & CW  & off         & $+172.97$\textdegree{} & operator stop \\
+9 & 17:17 & CCW & off         & $-46.70$\textdegree{}  & operator stop \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Run 8 went from speed 10 to speed 20 at $\sim$27\,s, which changed the slope from
+0.89 to 1.78\textdegree{}/s. On the bare motor, the speed held to within
+$\pm$0.12\textdegree{} per 5\,s interval in both directions and at both speeds.
+
+\begin{center}
+\begin{tikzpicture}
+\begin{axis}[
+    width=\linewidth, height=8.5cm,
+    xlabel={Time into run (s)}, ylabel={Travel, motor side (\textdegree{})},
+    xmin=0, xmax=110, ymin=-55, ymax=180,
+    grid=major, grid style={gray!25},
+    legend pos=north west, legend cell align=left, legend style={font=\small},
+    every axis plot/.append style={thick, mark size=1.4pt},
+]
+\addplot[gray, dashed, mark=*] coordinates {(0,0) (5,4.5) (10,9.03) (15,13.49) (20,17.94) (25,22.43) (30,26.89) (35,31.44) (40,35.92) (45,40.34) (50,44.83) (55,49.26) (61,53.75) (66,58.21) (71,62.66) (76,67.22) (81,71.66) (86,76.17) (91,80.66) (96,85.03) (101,89.71) (103,94.03)};
+\addlegendentry{Run 1, belt unconfirmed}
+\addplot[cautionred, mark=x] coordinates {(0,0) (5,4.25) (10,4.27)};
+\addlegendentry{Runs 2--6, belt on (stalled)}
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,-0.34) (10,-8.89) (15,-13.41) (20,-17.86) (25,-22.31) (30,-26.81) (35,-29.01) (40,-29.01)};
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,-0.03) (10,-0.06)};
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,1.12) (10,1.12)};
+\addplot[cautionred, mark=x, forget plot] coordinates {(0,0) (5,0) (10,0.32) (15,0.67) (20,0.67)};
+\addplot[blue!70!black, mark=o] coordinates {(0,0) (5,4.59) (10,8.99) (15,13.45) (20,17.89) (25,22.38) (30,26.86) (35,31.26) (40,35.82) (45,40.36) (50,44.81) (52,46.27)};
+\addlegendentry{Runs 7--9, belt off}
+\addplot[blue!70!black, mark=o, forget plot] coordinates {(0,0) (5,4.41) (10,8.94) (15,13.48) (20,17.93) (25,22.39) (30,31.23) (35,40.1) (40,49.14) (45,58.08) (50,67.02) (56,76.04) (61,85.03) (66,93.96) (71,102.95) (76,111.89) (81,120.82) (86,129.84) (91,138.8) (96,147.8) (101,156.82) (106,165.83) (108,172.97)};
+\addplot[blue!70!black, mark=o, forget plot] coordinates {(0,0) (5,-4.5) (10,-9.03) (15,-13.58) (20,-18.05) (25,-22.52) (31,-27.07) (36,-31.51) (41,-35.98) (46,-40.41) (51,-44.91) (53,-46.7)};
+\end{axis}
+\end{tikzpicture}
+\end{center}
+
+Points are the script's 5\,s progress samples, plus the start and the final reading.
+The final point's time is estimated: last sample $+5$\,s for a stall, $+2$\,s for an
+operator stop.
+
+\subsection{What it shows}
+\begin{itemize}
+    \item \textbf{B's motor, encoder and driver are healthy.} With the belt off, B
+    ran 173\textdegree{} clockwise and 46.7\textdegree{} counter-clockwise with no
+    stick, no surge and no stall. Two 5\textdegree{} \texttt{joint\_move.py} moves
+    delivered $+4.999$\textdegree{} and $-5.000$\textdegree{}, and the round trip
+    closed to 37 counts (0.012\textdegree{}), including coils-off drift.
+    \item \textbf{The jam is in the drivetrain past the motor:} the belt, its
+    pulleys, or the gearbox. With the belt on, B stalled in both directions within
+    about a degree of the same spot (runs 4--6), including in the direction it had
+    just run freely. Neither stall is the end of travel.
+    \item \textbf{Run 3 decelerated into its stall}, with 2.2\textdegree{} in its last
+    5\,s against 4.5 before. That is binding, not a dead stop. It also showed the
+    familiar stick-slip at its start: $-0.34$\textdegree{} in 5\,s, then a surge of
+    $\sim$1.7\textdegree{}/s to catch up.
+    \item \textbf{After each belt-on stall, B sprang back} 1.6--2.6\textdegree{}
+    once the coils were released, so the drivetrain was being wound up against
+    something.
+\end{itemize}
+
+\begin{caution}{Belt state for each run is partly inferred}
+The owner reported removing the belt only after run 8. Runs 2--6 are marked
+\emph{belt on} because a bare motor cannot stall the way they did. Runs 7--9 are
+marked \emph{belt off} because they behave exactly like the bare-motor test
+sequence that followed. So the belt most likely came off between run 6 (16:50) and
+run 7 (17:04). That window also contains a 343{,}000-count jump in B's encoder while
+it was released, $\sim$111\textdegree{} of joint-equivalent motion that nothing on
+the bus commanded. Run 1's belt state is not confirmed. If the belt was on,
+94\textdegree{} of free motor-side travel is far beyond B's $\sim$37\textdegree{}
+calibrated range, so the output either slipped or did not follow. \textbf{Record the
+belt state before each run next time.}
+\end{caution}
+
+\subsection{Run 10: belt refitted, a 20\textdegree{} cycle}
+With the belt back on, B was cycled 20\textdegree{} clockwise and 20\textdegree{}
+back until stopped. Each leg was a separate \texttt{joint\_move.py} call at speed 10
+with \texttt{--stall-window 5} and \texttt{--leave-coils on}.
+
+\begin{center}
+\begin{tabular}{rlrrl}
+\toprule
+Leg & Dir & Delivered & Raw at end & Finished \\
+\midrule
+1 & CW  & $+19.994$\textdegree{} & 61713 & 17:25:36 \\
+2 & CCW & $-19.998$\textdegree{} & $-13$ & 17:26:02 \\
+3 & CW  & $+19.999$\textdegree{} & 61713 & 17:26:27 \\
+4 & CCW & $-19.994$\textdegree{} & 0     & 17:26:51 \\
+5 & CW  & $+19.994$\textdegree{} & 61714 & 17:27:15 \\
+6 & CCW & \multicolumn{2}{l}{$-17.73$\textdegree{} at 20\,s, then power off} & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All five completed legs landed within 0.006\textdegree{} of target. The two end
+points repeated to within 13 counts (0.004\textdegree{}), with no stall, no crawl and
+no endstop trip. Leg 6 tracked normally (0.89\textdegree{}/s) until the owner
+switched the supply off. \textbf{So with the belt refitted, B moves under load in
+both directions}, where runs 2--6 jammed within a degree. That puts the earlier
+jam in the belt's previous fit, not in the gearbox. The output's motion was not
+confirmed by eye in this log, so slip is not ruled out.
+
+The legs took 24--26\,s each, against 22.6\,s of travel at 0.885\textdegree{}/s.
+The $\sim$2--3\,s difference is a stop at each end: each leg starts a fresh process,
+re-enables the coils, waits 0.3\,s, ramps up, ramps down, and confirms arrival
+before the next leg can start. The motion is therefore stop--start rather than a
+continuous reversal.
+
+B's driver settings were read back over CAN the same session (see the read-back
+note below): \texttt{SR\_vFOC}, 1600\,mA working current, 50\% holding current,
+16 microsteps, remap on.
+
+\begin{caution}{Driver settings can be read back after all}
+Earlier entries and \texttt{Arctos\_CAN\_Interface} state that \texttt{0x83}
+(current) and \texttt{0x9E} (remap) have no read-back. On B's 42D, sending
+\texttt{0x00} followed by a setting's code returns its value with a valid checksum:
+\texttt{00 82} $\rightarrow$ \texttt{82 05}, \texttt{00 83} $\rightarrow$
+\texttt{83 06 40} (1600\,mA, big-endian), \texttt{00 9B} $\rightarrow$
+\texttt{9B 04}, \texttt{00 84} $\rightarrow$ \texttt{84 10}, and \texttt{00 9E}
+$\rightarrow$ \texttt{9E 01}. For example, \texttt{cansend can0 005\#008388} reads
+B's current. This has not yet been tried on the 57D joints.
+\end{caution}
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Five more full-current stalls} on a joint already suspected of
+    tooth damage (runs 2--6). Each lasted 5--8\,s before the stall rule fired. Each
+    retry after the first was made on request, against advice.
+    \item \textbf{Supervision was lost once, for an unknown period.} The host's
+    \texttt{/tmp} volume filled up during a restart of the clockwise run. The
+    monitoring script died, and no command output was readable, so it could not be
+    confirmed whether B was still turning in speed mode with no stall or endstop
+    watch. A blind \texttt{0xF7} was sent. The drivers were next seen
+    power-cycled, so the run's extent is unknown. Speed mode runs until told
+    otherwise: \textbf{a dead monitor means an unguarded joint.}
+    \item \textbf{The whole bus went silent several times}, all six drivers at once
+    with \texttt{can0} healthy and no bus errors. The owner confirmed these were
+    the 24\,V supply being switched off, used as the stop. That is not a supply
+    fault. But it means B's halt and coil state cannot be confirmed over CAN after
+    such a stop, and every power cycle resets the encoder.
+    \item \textbf{The gripper (\texttt{0x07}) did not answer} any scan this session.
+\end{itemize}
+
+\subsection{Upstream documentation checked}
+The official Arctos docs (\texttt{arctosrobotics.com/docs}) have no wrist, belt
+tension or differential troubleshooting. Their nearest entry, ``Planetary gearbox
+runs tight or binds'', blames oversized prints. It suggests reprinting at 99\%
+scale, running the gearbox in with a drill, greasing with vaseline or graphite
+after assembly, and checking planetary alignment against the assembly manual
+images. Its torque advice is ``maximum torque without motor being too hot to
+touch''. The docs give B's CAN ID as \texttt{07} in the Specifications table and
+\texttt{05} in the closed-loop wiring table; this arm uses \texttt{05}. For
+mechanical questions the docs point to the Arctos Discord.
+
+\subsection{Next steps}
+\begin{itemize}
+    \item \textbf{Confirm by eye that B's output follows the motor} on the refitted
+    belt. Run 10's accuracy is motor-side only.
+    \item \textbf{Smooth the cycle.} Replace the per-leg \texttt{joint\_move.py}
+    calls with one process that keeps the coils on and reverses straight away at
+    each end. Log position several times a second so the plot shows the real
+    motion rather than leg end points.
+    \item Record the belt state before every run.
+    \item Stop B with \texttt{0xF7} (\texttt{cansend can0 005\#F7FC}) rather than
+    the supply switch where possible, so the encoder survives and the halt can be
+    confirmed.
+    \item If more torque is needed: raise holding current from 50\% first. Raise
+    working current above 1600\,mA only after checking the motor's datasheet
+    rating, because B has overheated before.
+    \item Try the \texttt{0x00} read-back on the 57D joints, and add it to
+    \texttt{Arctos\_CAN\_Interface}.
+    \item Find out why the gripper (\texttt{0x07}) is absent from the bus.
+    \item Put the continuous-run and cycle scripts in the repository, with a
+    watchdog that does not depend on the host's disk.
+    \item Then the differential test: B and C together, co- and counter-rotated.
+\end{itemize}
+
+\section{2026-11-20 --- Joint C: binds with the belt on, stick-slip locked to 0.8 motor revolutions with it off; the wrist driven as a differential for the first time}
+\label{sec:session-2026-11-20-c}
+
+\subsection{Joint B, briefly}
+After power-up, B answered at \texttt{0x05} (encoder at zero, both inputs high,
+no bus errors). Two \texttt{joint\_move.py} legs at speed 25, belt on as refitted
+on 2026-11-13, delivered $+20.004$\textdegree{} and $-20.003$\textdegree{} and
+closed to 3 counts. B's belt-refit result holds. Each leg was still a separate
+process, so the reversal still pauses.
+
+\subsection{Joint C with the belt on}
+C answered at \texttt{0x06} (encoder at zero, both inputs high, enabled). Three
+20\textdegree{} CW/CCW pairs with \texttt{joint\_move.py} at speed 25, the belt
+confirmed on by the owner:
+
+\begin{center}
+\begin{tabular}{rlrrl}
+\toprule
+Run & Dir & Commanded & Delivered & Ended by \\
+\midrule
+1 & CW  & 20\textdegree{} & 0.84\textdegree{} & stall at 4.0\,s \\
+1 & CCW & 20\textdegree{} & 2.93\textdegree{} & crawl, then stall at 6.4\,s \\
+2 & CW  & 20\textdegree{} & 0.27\textdegree{} & stall at 4.0\,s (0 counts in 1.5\,s) \\
+2 & CCW & 20\textdegree{} & 2.62\textdegree{} & crawl, then stall at 6.6\,s \\
+3 & CW  & 20\textdegree{} & 1.92\textdegree{} & stall at 4.0\,s (0 counts in 1.5\,s) \\
+3 & CCW & 20\textdegree{} & 7.16\textdegree{} & crawl, then stall at 9.0\,s \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+No endstop tripped. The power stayed on throughout, so raw counts are comparable
+across runs. The CCW stall of runs 1 and 3 landed at the same encoder count
+(raw 6440 and 6469). C was moved by hand between runs 1 and 2, which is why the
+CW stalls land in different places. ``Delivered'' is motor-side travel through
+67.82:1.
+
+\subsection{Joint C with the belt off}
+\texttt{joint\_move.py} at speed 10 delivered the full 20\textdegree{} CW with
+steady 5\,s progress samples. The CCW leg was stopped about 8.8\textdegree{} in
+for diagnostics (see Incidents). The owner then reported seeing C stall, which the
+5\,s progress samples had not shown. So a new script,
+\texttt{joint\_dense\_cycle.py}, ran every further test in one process with the
+coils on throughout. It polled \texttt{0x31} and \texttt{0x39} at
+$\sim$150--180\,Hz and logged every sample to CSV.
+\texttt{joint\_hitch\_period.py} then analysed the logs. Both scripts are now in
+the package, and the logs are in \texttt{docs/data/2026-11-20\_joint\_c/}.
+
+\begin{center}
+\begin{tabular}{llrrl}
+\toprule
+Log & Run & Speed & Legs & Result \\
+\midrule
+\texttt{c\_beltoff\_s10}     & 20\textdegree{} CW, CCW     & 10 & 2  & both $\pm$20.02\textdegree{}, 22.5\,s \\
+\texttt{c\_beltoff\_s25\_x10} & 10 cycles of 20\textdegree{} & 25 & 20 & all within 0.03\textdegree{}, 9.0\,s each \\
+\texttt{c\_beltoff\_s25\_360} & 360\textdegree{} CW, CCW    & 25 & 2  & $-359.998$, $+359.999$\textdegree{}, 162\,s each \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+No run stalled, but every run hitched. At speed 10 the raw samples show
+stick-slip:
+\begin{enumerate}
+    \item The motor slows and the shaft error drifts to about $-430$.
+    \item It breaks loose, 175 counts in 4\,ms, and overshoots to $+779$.
+    \item It then sits \emph{dead still} for $\sim$110\,ms while the command
+    catches up, with the error falling linearly.
+    \item Then the cycle repeats.
+\end{enumerate}
+At speed 25 the hitches are shallower (100\,ms rate falls to 20--48\% of cruise
+rather than to zero), which looks like momentum carrying the rotor through rather
+than the fault going away.
+
+\subsection{The hitches follow a fixed period of 0.8 motor revolutions}
+Over the 360\textdegree{} run (94 dips CW, 110 CCW), the dips phase-lock to a
+period of exactly \textbf{0.8000 motor revolutions} (288 motor degrees). The phase
+lock is 0.90 CW and 0.89 CCW, where 1.0 is perfectly periodic. The next-best
+candidates are its harmonics, 0.4 and 0.2. The 10-cycle run gives 0.8005 (lock
+0.92), and the speed-10 run's dips are spaced the same way. The worst dips repeat
+every 12.0 motor revolutions (63.7\textdegree{} of joint travel) and always land at
+the same motor angle: 253.8\textdegree{} CW, 265\textdegree{} CCW, each within
+0.3\textdegree{}.
+
+\begin{itemize}
+    \item \textbf{Not encoder calibration or the motor.} Those would lock to one
+    motor revolution, or to an electrical cycle (1/50 rev), not 0.8.
+    \item \textbf{Not the belt}, which was off.
+    \item \textbf{Not speed}: the same period at speeds 10 and 25.
+    \item \textbf{A part turning 1.25$\times$ as fast as the motor, catching once
+    per turn}, i.e.\ in C's gearbox, upstream of the belt. Possible causes: a
+    damaged or misplaced tooth, debris, or a gear off its seat. A single defect on
+    a 0.8-rev part returns to the same motor angle every 4 motor revs. The 12-rev
+    beat therefore suggests a second rotating part with a longer period lining up
+    with it. That is inference, not checked.
+\end{itemize}
+The same gearbox catch is the likeliest cause of the belt-on stalls, where the belt
+adds load. That is also not yet confirmed. It matches the standing advice from B
+(Section~\ref{sec:session-2026-11-13-b-continuous} and
+\texttt{Arctos\_CAN\_Interface}): a repeatable stop angle is mechanical, so open
+the gearbox.
+
+\subsection{Driver read-back}
+Read with \texttt{0x00 <code>} as on B: \texttt{SR\_vFOC}, \textbf{1200\,mA}, 50\%
+holding current, 16 microsteps, stall protection off, remap on. Status after the
+stop showed coils off, no protection flag, a small shaft error, and both inputs
+high. 1200\,mA is the motor's documented rating. B runs 1600\,mA and has run hot,
+so raising C's current would mask the catch, not fix it.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Three belt-on stalls at full current on request}, 4--9\,s each
+    before the stall rule fired, after the first one had already shown the bind.
+    \item \textbf{A stop was sent late.} When the owner asked to stop mid-leg, the
+    first stop command used \texttt{pkill -f "joint\_move.py c"}. That pattern
+    also matched the shell running it, which died before sending \texttt{0xF7}.
+    Killing the script does not cancel an in-flight move. C kept turning (about
+    8.8\textdegree{} CCW, belt off) for a few seconds until a second attempt sent
+    \texttt{0xF7} and \texttt{0xF3 00}, both acknowledged. \textbf{Send
+    \texttt{0xF7} first, then kill the process, and never with a pattern that
+    appears in your own command line.}
+    \item \textbf{The live hitch detector understated the problem.} Averaging over
+    150\,ms, it reported ``slowdowns to 15--29\%'' at speed 10 where the raw
+    samples showed $\sim$100\,ms dead stops. Read the raw CSV, or run
+    \texttt{joint\_hitch\_period.py}, before concluding a run was smooth.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item \textbf{Open C's gearbox.} Look for a gear turning five times for every
+    four motor turns, and check it for a damaged tooth, debris, or a gear off its
+    seat. Turn the motor slowly by hand through one turn with the coils off to
+    feel for the catch.
+    \item After repair, rerun \texttt{joint\_dense\_cycle.py --speed 25 --deg 360}
+    belt off and compare with \texttt{c\_beltoff\_s25\_360}. The 0.8-rev lock
+    should be gone. Then rerun belt on.
+    \item Use \texttt{joint\_dense\_cycle.py} for B's smooth single-process cycle
+    (\texttt{--id 0x05 --cw-byte 0x00}). It keeps the coils on, but still pauses
+    0.5\,s at each reversal.
+    \item Then the differential test: B and C together.
+\end{itemize}
+
+\subsection{Afternoon: C belt on, a hard stop, the gearbox opened, and the wrist driven as a differential}
+\label{sec:session-2026-11-20-afternoon}
+
+Every run below used \texttt{joint\_dense\_cycle.py} (C alone) or the new
+\texttt{joint\_pair\_move.py} (B and C together). Raw encoder values are comparable
+within one power session only. The supply was cycled twice: once before the
+gearbox was opened, and once after the adapter dropout below. All logs are in
+\texttt{docs/data/2026-11-20\_joint\_c/}, under the names given.
+
+\subsubsection{Belt on, before the gearbox was opened}
+\begin{center}
+\begin{tabular}{llp{8.2cm}}
+\toprule
+Log & Run & Result \\
+\midrule
+\texttt{c\_belton\_s25\_x2}  & 2$\times$20\textdegree{}, speed 25 & CW $-19.966$\textdegree{} clean; CCW dead stop at $+10.04$\textdegree{} (shaft error past 44{,}000) \\
+\texttt{c\_belton\_s25\_40}  & 2$\times$40\textdegree{}, speed 25 & all four legs complete; both CCW legs near-stopped at $+23.09$/$+23.10$\textdegree{} for 1.5\,s and 0.5\,s \\
+\texttt{c\_belton\_s40\_360} & 360\textdegree{}, speed 40 & CW ran clean to $-104.42$\textdegree{}, then full speed to zero in $<$0.25\,s \\
+\texttt{c\_backoff}         & 10\textdegree{} CCW, speed 10 & jammed at $+2.57$\textdegree{} \\
+\bottomrule
+\end{tabular}
+\end{center}
+The speed-40 stop came with no slowdown first, and C sprang back only 43 counts once
+the coils were released. B's belt-fit jams on 2026-11-13 sprang back
+1.6--2.6\textdegree{}. Both the CW stop and the back-off jam blocked, so C was
+trapped in a 2.6\textdegree{} gap. Then the bus went silent (supply off). After
+power-up, the same back-off delivered the full $+9.998$\textdegree{}
+(\texttt{c\_backoff3}), with 41--56\,ms stick-slip catches.
+
+\subsubsection{Gearbox partly opened by the owner}
+The owner partly took C's gearbox apart to look for the fault. What was found or
+changed was not recorded in this session. Two 360\textdegree{} runs at speed 40
+followed:
+\begin{itemize}
+    \item \texttt{c\_open\_s40\_360}: clean to $-48.83$\textdegree{}, then stopped
+    on request.
+    \item \texttt{c\_open2\_s40\_360}: \textbf{the CAN adapter disappeared from the
+    host at 13:18:08} (\texttt{can0} gone, no
+    \texttt{/dev/serial/by-id} entry). C was at $-141.6$\textdegree{}, 39.9\,s into
+    a 360\textdegree{} bounded move, at speed 40. The script's \texttt{0xF7} failed
+    with \emph{No such device}. The driver carries on with a bounded move by
+    itself, stall protection is off, and \texttt{sudo} needed a password, so there
+    was no way to stop C from the host. The owner cut the supply. How far C went
+    unwatched, and whether it struck anything, is unknown. The likely cause is the
+    adapter's USB being unplugged or reset by the moving arm or its cables; not
+    confirmed.
+\end{itemize}
+After the bus was brought back up, C ran 10\textdegree{} and 40\textdegree{} each
+way at speed 30 (\texttt{c\_s30\_10}, \texttt{c\_s30\_40}) with no stall and no dip
+below 30\% of cruise. The belt state for these two runs was not stated, though the
+next request said the belt was ``now on'', suggesting it was off for them. The
+0.8-motor-rev catch was still present but milder: phase lock 0.94 CW and 0.99 CCW,
+worst dips 44--45\% of cruise against $\sim$20\% before, and 7--8 dips per
+40\textdegree{}.
+
+\subsubsection{All joints and the gripper}
+Every node answered (positions zero after power-up, no endstop low, no protection
+flag, zero bus errors). Each joint then made a 10\textdegree{} round trip with
+\texttt{joint\_move.py} at speed 25:
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+Joint & CW & CCW & Return error \\
+\midrule
+X & $-10.050$\textdegree{} & $+10.052$\textdegree{} & 0 counts \\
+Y & $+9.999$\textdegree{}  & $-9.999$\textdegree{}  & 6 counts (0.001\textdegree{}) \\
+Z & $-9.997$\textdegree{}  & $+10.004$\textdegree{} & 47 counts (0.007\textdegree{}) \\
+A & $+10.000$\textdegree{} & $-10.004$\textdegree{} & 10 counts (0.005\textdegree{}) \\
+B & $+9.997$\textdegree{}  & $-9.997$\textdegree{}  & 4 counts (0.001\textdegree{}) \\
+C & $-10.000$\textdegree{} & $+10.000$\textdegree{} & 1 count \\
+\bottomrule
+\end{tabular}
+\end{center}
+These are motor-side figures. The output motion was not confirmed joint by joint.
+
+\textbf{Gripper (\texttt{0x07}).} The sequence open (118) $\to$ set 110 $\to$
+close (100, resting at 103) $\to$ set 104 was acknowledged with the right angle at
+each step, and 100/100 queries were answered. That rules out the stall brownout
+seen when the servo was driven onto its stop. \textbf{The owner did not see the
+jaws close.} The firmware's close is 10\textdegree{} short of the 90\textdegree{}
+mechanical stop by design (commit \texttt{f55b983}), so ``closed'' may simply
+look open. A second test, open to 118 and then \texttt{set 100}, held at 100 with
+20/20 replies. Whether the jaws visibly moved then was not reported, and the reply
+is the commanded angle, not a measurement. Closing further needs a reflash. 93 is
+the lowest closed limit measured to keep the node on the bus.
+
+\subsubsection{Belt on again: C trapped between two jams}
+\begin{center}
+\begin{tabular}{llp{7.6cm}}
+\toprule
+Log & Run & Result \\
+\midrule
+\texttt{c\_belton2\_s30\_10} & 10\textdegree{}, speed 30 & CW clean; CCW dead stop at $+9.16$\textdegree{} (raw $-2600$) \\
+\texttt{c\_belton2\_s30\_40} & 40\textdegree{}, speed 30 & CW clean; CCW dead stop at $+5.35$\textdegree{} (raw $-109{,}726$) \\
+\texttt{c\_indiv\_ccw10}     & 10\textdegree{} CCW, speed 10 & jam at $+4.00$\textdegree{} \\
+\texttt{c\_belton\_s25\_10\_late} & 10\textdegree{} CW, speed 25 & jam at $-3.95$\textdegree{}, raw $\approx -133{,}036$ \\
+\texttt{c\_belton3\_s30\_10}  & 10\textdegree{} CW, speed 30 & $-0.056$\textdegree{}: already at the CW jam \\
+\texttt{c\_belton3\_s30\_10b} & 10\textdegree{} CCW, speed 30 & jam at $+3.62$\textdegree{}, raw $\approx -121{,}700$ \\
+\texttt{c\_late\_s30\_40}     & 40\textdegree{} CW, speed 30 & jam at $-8.57$\textdegree{}, raw $\approx -133{,}057$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The 10\textdegree{} speed-30 dead stops came from full speed (67--127\% of cruise up
+to the last 0.2\,s). In this power session the two jams behave differently:
+\begin{itemize}
+    \item \textbf{CW: a fixed motor position.} Raw $-133{,}036$ to $-133{,}099$ on
+    every hit (within $\sim$0.02\textdegree{} of joint travel), under power, at
+    speeds 10--30, with or without B moving.
+    \item \textbf{CCW: varies, and gives way by hand.} Raw $\approx -121{,}700$ to
+    $-120{,}500$, about 4\textdegree{} from the CW jam. Before the last run the
+    owner turned C 4.9\textdegree{} CCW by hand with the coils off, from $-121{,}701$
+    to $-106{,}611$, straight through it.
+\end{itemize}
+\textbf{One run was first reported as belt off and was in fact belt on}
+(\texttt{c\_belton\_s25\_10\_late}, renamed from \texttt{c\_beltoff\_late\_10}).
+A conclusion drawn from it, that the CW jam is in the gearbox, was withdrawn.
+Whether the jams are in the gearbox or downstream is \textbf{still open}.
+
+\subsubsection{The differential wrist, driven for the first time}
+B and C were driven together with \texttt{joint\_pair\_move.py}. All moves were at
+speed 25 for the first two runs and speed 10 thereafter, with the belt on:
+\begin{center}\small
+\begin{tabular}{lllll}
+\toprule
+Log & Command & Encoders & Delivered (C / B) & Gripper, by eye \\
+\midrule
+\texttt{bc\_pair\_40}     & C cw 40, B ccw 40 & same sign & $-7.52$ / $-15.02$ (C stalled) & rolled CCW \\
+\texttt{bc\_pair\_40\_2}  & C cw 40, B ccw 40 & same sign & $-0.06$ / $-6.74$ (C stalled) & --- \\
+\texttt{bc\_pitch\_3}     & C cw 3, B cw 3    & opposite  & $-2.956$ / $+3.009$ & not reported \\
+\texttt{bc\_roll\_cw\_3}  & C ccw 3, B cw 3   & same sign & $+2.998$ / $+3.004$ & \textbf{rolled CW} \\
+\texttt{bc\_roll\_ccw\_3} & C cw 3, B ccw 3   & same sign & $-3.009$ / $-3.004$ & \textbf{rolled CCW} \\
+\texttt{bc\_both\_ccw\_3} & C ccw 3, B ccw 3  & opposite  & $+2.989$ / $-3.010$ & not reported \\
+\texttt{bc\_both\_ccw\_30} & C ccw 30, B ccw 30 & opposite & $+0.11$ / $-1.12$ (lag abort) & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Mapping.} The joint names (each set by eye per joint) and the motors'
+actual directions differ, because B's and C's clockwise bytes are opposite.
+\begin{itemize}
+    \item \textbf{Motors turning the same way is roll.} C cw + B ccw rolls the
+    gripper counter-clockwise, and C ccw + B cw rolls it clockwise. Confirmed by
+    eye both ways, and the 3\textdegree{} pair returned within 5 and 18 counts.
+    \item \textbf{Motors opposed should be pitch} (C cw + B cw, and its reverse).
+    The two 3\textdegree{} moves ran in step and undid each other, but the
+    direction (up or down) was not reported.
+\end{itemize}
+The first two pair runs exposed a gap. The stall rule waits 3\,s, so B ran on alone
+for up to $\sim$8\textdegree{} while C was jammed, driving the wrist through motion
+nobody commanded. A \texttt{--max-lag} abort (default 1\textdegree{} of joint
+progress) was added. It fired as intended on \texttt{bc\_both\_ccw\_30} after
+1.23\,s, with B 1.1\textdegree{} ahead.
+
+\subsubsection{Afternoon incidents}
+\begin{itemize}
+    \item \textbf{Unsupervised motion after the adapter dropout}, above. A bounded
+    move that has been sent cannot be recalled without the bus. Long moves at speed
+    are exposed to this. A watchdog would not help, because it would also need the
+    bus.
+    \item \textbf{Many full-current stalls on C}, more than a dozen, mostly on
+    request after the jams had been located.
+    \item \textbf{A test sequence did not halt after a stall.} The 10\textdegree{}
+    and 40\textdegree{} speed-30 runs were chained in one shell loop whose stop
+    check was faulty, so the 40\textdegree{} run started after the 10\textdegree{}
+    run had jammed.
+\end{itemize}
+
+\subsubsection{Next steps}
+\begin{itemize}
+    \item \textbf{Locate C's jams.} With the belt truly off, run 10\textdegree{}
+    each way. Stopping again at raw $\approx -133{,}050$ (same power session) means
+    the gearbox or motor; running free means the belt, pulley or wrist. Also push
+    through the CW jam by hand while streaming \texttt{0x31}.
+    \item Record what was found and changed when the gearbox was opened.
+    \item Report the pitch direction for C cw + B cw.
+    \item Gripper: confirm by eye whether the jaws move at all. If they do, reflash
+    with \texttt{CLOSED\_LIMIT} 93, or give the servo its own 5\,V supply.
+    \item Secure the CANable's USB cable away from the arm's sweep.
+    \item Keep wrist moves to C's free gap until it is fixed, and always use
+    \texttt{joint\_pair\_move.py}, never two separate commands.
+\end{itemize}
+
+\section{2026-12-04 --- Full motor check, X/Y/Z homed, C's CCW wall located, B's belt tightened}
+\label{sec:session-2026-12-04}
+One power session throughout (the encoders never reset), so raw values in this
+section are comparable with each other. Wrist logs are in
+\texttt{docs/data/2026-12-04\_wrist/}. The owner reported nothing notable inside
+C's gearbox from the 11-20 opening. C's belt was on all session.
+
+\subsection{Motor check: all six clean}
+\texttt{can\_id\_scan.py} found exactly 0x01--0x06, all at raw 0.
+\texttt{joint\_reliability\_test.py} (100 samples each): 100\% response, zero
+checksum failures, 0--1 count jitter at rest, mean latency 2.6--4.5\,ms. Every
+driver read enable \texttt{01}, protection \texttt{00} and position error 0 (X:
+$-1$). Resting IO was \texttt{0x0F} on X/Y and \texttt{0x03} on Z/A/B/C. That
+pattern is consistent with remap still on for all four 42Ds, and the \texttt{00 9E}
+read-back confirmed it on B and C.
+
+Each joint then did an out-and-back move at speed 25 (wrist at 15), with coils left
+on:
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Joint} & \textbf{Move} & \textbf{Out / back} & \textbf{Return} \\ \midrule
+X & 5\textdegree{} & $-4.984$ / $+4.980$ & raw 0 \\
+Y & 5\textdegree{} & $+4.999$ / $-4.999$ & raw $-1$ \\
+Z & 5\textdegree{} & $-4.997$ / $+5.007$ & raw 65 \\
+A & 5\textdegree{} & $+4.996$ / $-4.999$ & raw $-7$ \\
+Wrist roll (C cw, B ccw) & 2\textdegree{} & clean & C $+38$, B $-1$ \\
+Wrist tilt (C cw, B cw) & 2\textdegree{} & clean & C $+46$, B $-3$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The owner thinks C cw + B cw also turns the wrist rather than tilting it. This is
+unconfirmed; check it again by eye.
+
+\subsection{Homing: X, Y and Z done, A abandoned, B and C not attempted}
+The method was the documented one: a clockwise software search with
+\texttt{joint\_move.py}'s endstop abort, step clear of the zone, then
+\texttt{0x92} (each replied \texttt{92 01}).
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Joint} & \textbf{Trigger} & \textbf{Clearance} & \textbf{After 0x92} \\ \midrule
+X & \texttt{IN\_2} at 6.97\textdegree{} cw (raw $-4280$) & $+30$\textdegree{} cw & raw $-1$, io \texttt{0x0F} \\
+Y & \texttt{IN\_1} at 40.54\textdegree{} cw (speed 25) & 10\textdegree{} ccw & raw 0, io \texttt{0x0F} \\
+Z & \texttt{IN\_1} at 46.09\textdegree{} cw & 10\textdegree{} ccw & raw $-2$, io \texttt{0x03} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{This is Z's first homing.} \textbf{A has never been homed}, and its travel
+has never been measured. Searched clockwise in 30\textdegree{} chunks, A reached
+about 118\textdegree{} with no endstop before the owner stopped it (0xF7 sent, then
+the loop was killed). The owner says A's magnet sits too far from the sensor to
+trigger and will reposition it. B and C were excluded by the owner. All these
+zeros were lost when the supply was switched off at the end of the session.
+
+\subsection{Joint C: a hard counter-clockwise wall in C's own drivetrain}
+The driver read-back was unchanged from 11-20: \texttt{SR\_vFOC}, 1200\,mA, 50\%
+hold, 16 microsteps, remap on, stall protection off.
+
+In $\pm$5\textdegree{} roll and tilt pairs at speed 15, every CCW approach by C
+stopped at the same spot:
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Log} & \textbf{Speed} & \textbf{C stopped at (raw)} & \textbf{B at the time (raw)} \\ \midrule
+\texttt{roll5\_a\_back} & 15 & $-1878$ & $\approx 0$ \\
+\texttt{tilt5\_b} & 15 & $-1893$ & $\approx -26{,}400$ \\
+\texttt{probe\_2} (0.3\textdegree{} creep) & 5 & $-1862$ & $+4732$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\texttt{roll5\_b}, started right at the wall, was stopped by the 1\textdegree{} lag
+abort with C at $0.41$\textdegree{} against B's $1.42$\textdegree{}.
+
+\begin{itemize}
+    \item \textbf{It is in C's own drivetrain, not a wrist output limit.} C stopped
+    within 31 counts with B at three very different positions. An output limit
+    would move with B.
+    \item \textbf{It is sharp, one-directional and speed-independent.} Binned by
+    position, C ran at cruise down to about $-3000$ and then fell dead within the
+    next 1000 counts, at both speed 15 and speed 5. Every CW pass through the same
+    stretch ran at normal speed.
+    \item \textbf{The CW side is free.} C went to raw $-32{,}000$ (about
+    10.4\textdegree{} of joint) without a catch. The 11-20 CW jam did not appear.
+    \item \textbf{It winds up the drivetrain.} After the creep stall, C sprang back
+    about 320 counts while holding (to $-2182$), and later read a shaft error of
+    963 while parked there.
+    \item \textbf{Open question.} In the first 2\textdegree{} tests C went CCW past
+    this spot to $+38$ and $+46$ without stopping. Something changed between those
+    tests and the 5\textdegree{} runs, perhaps a belt tooth jumping or a part
+    shifting on the first long CW pass. The motor-side encoder cannot distinguish
+    these.
+\end{itemize}
+
+\subsection{Joint B: clean, then the belt was tightened}
+Driver read-back was unchanged: \texttt{SR\_vFOC}, 1600\,mA, 50\% hold, 16
+microsteps, remap on. B was driven alone with \texttt{joint\_dense\_cycle.py}
+($\sim$220\,Hz) with C holding. C's encoder did not move during any B run.
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Log} & \textbf{Run} & \textbf{Result} \\ \midrule
+\texttt{b\_cycle} & 10\textdegree{} cw, ccw, ccw, cw, speed 15 & every leg within 0.01\textdegree{}; no dips except the turnaround \\
+\texttt{b\_cycle2} & same, after the belt was tightened & every leg within 0.01\textdegree{}; 25 CW / 30 CCW dips below 60\% \\
+\texttt{b\_cycle30} & 30\textdegree{} cw, then ccw (stopped) & CW $+30.02$\textdegree{} in 22.6\,s; one dip to 12\% at $+22.84$\textdegree{} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Between the first two runs the owner tightened B's belt to make sure it engaged the
+teeth. The dips in \texttt{b\_cycle2} were short (14--43\,ms, worst 17--29\% of
+cruise) and spaced about every 0.1 motor rev. They were not periodic (phase lock
+0.18--0.40, against C's 0.90 on 11-20), so they point to belt friction or tension,
+not a single bad part in a gear train.
+
+In \texttt{b\_cycle30} the owner saw B reach a limit and stopped the run about
+9\textdegree{} into the return leg. The log shows the full $+30$\textdegree{}
+completing, with its only sharp dip at $+22.84$\textdegree{}. If the output reached
+its stop there, the motor turned about 7\textdegree{} further without it, by belt
+skip or by forcing the stop. B's CW limit is therefore provisionally about
+$+22.8$\textdegree{} from this session's start position, not measured. B was then
+moved 41.0\textdegree{} CCW ($-40.994$ delivered) to finish 20\textdegree{} past
+its start. The owner confirmed by eye that B moved both ways, but could not judge
+the distance.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{0xF7 turned C's coils off.} An extra 0xF7 sent to C during the B
+    stop left C reading enable \texttt{00}. C was re-enabled (\texttt{F3 01}) before
+    B was driven alone, because a limp C could be back-driven through the
+    differential.
+    \item \textbf{Two runs stopped by the owner mid-move} (A's homing search and B's
+    30\textdegree{} cycle). Both were stopped with 0xF7 first and the process
+    killed second, as the 11-20 note requires.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item \textbf{C is being rebuilt} (owner, end of session). Afterwards, repeat
+    the CCW approach to the old wall position at speed 15 and speed 5. Raw values
+    will not carry over the power cycle, so park C first and approach in steps.
+    \item Before the rebuild closes up: with C at its wall, look for what C's belt,
+    pulley or gearbox output presses against when turned CCW.
+    \item \textbf{A:} after the magnet is moved, check with \texttt{joint\_endstop\_test.py}
+    and a hand pass, then home with the search bounded. Decide A's homing direction
+    first.
+    \item \textbf{B:} map its CW limit properly, slowly and in small steps.
+    Tape-mark the pulley and belt to detect tooth skip. Recheck smoothness at the
+    new belt tension once B is cold.
+    \item Re-home X, Y and Z after the power cycle.
+    \item Confirm by eye what C cw + B cw does at the wrist output.
+\end{itemize}
+
+\section{2026-12-04 (evening) --- C rebuilt with new gears: gearbox clean, CW jam is downstream}
+\label{sec:session-2026-12-04-c-rebuild}
+New power session after the owner rebuilt C with all new gears, so raw values are
+not comparable with the earlier 12-04 section. The belt was on until the belt-off
+test noted below. C was driven alone throughout; B was not moved. Logs are in
+\texttt{docs/data/2026-12-04\_c\_rebuild/}.
+
+\subsection{Motor check: all six clean}
+\texttt{can\_id\_scan.py} found exactly 0x01--0x06 (X and Y at raw $-1$, the rest
+at 0). \texttt{joint\_reliability\_test.py} (100 samples, \texttt{--gear-ratio
+1.0}): 100\% response on all six, zero checksum failures, 0--1 count jitter at rest,
+mean latency 2.5--3.9\,ms (B had one 39\,ms outlier). Zero bus errors.
+
+C's read-back (\texttt{joint\_status\_read.py}, new): coils on, protection
+\texttt{00}, error 0, io \texttt{0x03}, \texttt{SR\_vFOC}, 1200\,mA, 50\% hold,
+16 microsteps, stall protection off, remap on. Unchanged by the rebuild.
+
+\subsection{Belt on: free CCW, a fixed hard stop CW}
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+\textbf{Log} & \textbf{Run} & \textbf{Result} \\ \midrule
+\texttt{c\_ccw5\_s5} & $\pm$5\textdegree{}, speed 5 & clean; 22--29 dead stops of 100--270\,ms per leg \\
+\texttt{c\_ccw5\_s15} & $\pm$5\textdegree{}, speed 15 & clean; dips to 13--30\% of cruise, no stops \\
+\texttt{c\_ccw30\_s30} & 30\textdegree{} CCW, back CW, speed 30 & CCW clean; \textbf{CW hard stall at raw 54,594} \\
+\texttt{c\_creep\_push} & back off 3\textdegree{}, 0.5\textdegree{} CW steps, speed 5 & soft catch at 59,237, through on first push \\
+\texttt{c\_creep\_push2} & continue 0.5\textdegree{} CW steps & \textbf{hard stop at 54,591}; 3 pushes of 1.5\,s, 0 counts \\
+\texttt{c\_ccw30\_s30\_lubed} & after lube and hand-working, from 25,156 & CCW clean through the spot; \textbf{CW stall at 54,565} \\
+\texttt{c\_backoff5}, \texttt{c\_cw20\_s30} & 5\textdegree{} CCW, then 20\textdegree{} CW, speed 30 & \textbf{CW stall at 54,590} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+    \item \textbf{The CW stop is a fixed motor position}: four stalls within 30
+    counts (about 0.01\textdegree{} of output), at speeds 5 and 30, before and after
+    lubrication. At each one the encoder froze to within 1 count while the shaft
+    error climbed past $-47{,}000$: a solid block, not slip. 1200\,mA did not
+    get through it; the owner's hand did.
+    \item \textbf{It is one-way.} Every CCW pass crossed the same position at full
+    speed without a hitch. This differs from the morning's wall, which blocked CCW.
+    \item The owner watched the output move well up to the stop and stop with it.
+    No clicks were heard.
+\end{itemize}
+
+\subsection{Belt off: the gearbox is clean}
+With the belt removed at the stop, \texttt{c\_beltoff\_backoff5} and
+\texttt{c\_beltoff\_cw20\_s15} drove the motor 5\textdegree{} CCW and then
+20\textdegree{} CW through raw 54,590 at speed 15 with no stall and no slowdown. Then
+\texttt{c\_beltoff\_360\_s30} ran 360\textdegree{} CW and CCW at speed 30
+($-359.957$ / $+359.960$, 134.9\,s each, about 68 motor rev per leg):
+\begin{itemize}
+    \item No stops at all; the slowest point was 43\% of cruise. On 11-20 the old
+    gears made real $\sim$100\,ms stops locked to 0.8 motor rev (lock 0.90); now
+    nothing locks near 0.8 rev (best 0.08 CW). \textbf{The new gears fixed the
+    gearbox stick-slip.}
+    \item A faint CCW-only pattern every 0.2 motor rev (lock 0.39, worst dips at
+    motor angle 154\textdegree{}, never below 50\% of cruise). Possibly one slightly
+    tight spot in the new mesh; watch it as the gears wear in.
+\end{itemize}
+
+\textbf{Conclusion: the CW jam is downstream of the gearbox} (belt, pulleys, or
+the wrist), which settles the gearbox-versus-downstream question left open on 11-20.
+
+\subsection{The $\sim$0.3\,s ripple is not mechanical}
+Every run shows dips spaced 0.028 motor rev at speed 5, 0.072 at speed 15 and
+0.145--0.159 at speed 30. The spacing scales with speed, so the dips are fixed in
+time (about every 0.3\,s), not in position. They are a driver or polling artifact,
+deep stops at speed 5 and mild above speed 15. Do not read them as gear mesh.
+
+\subsection{Scripts}
+\texttt{joint\_status\_read.py} reads encoder, enable, protection, error, IO and
+the \texttt{0x00 <code>} settings for any ID. \texttt{joint\_creep\_push.py}
+creeps a joint in 0.5\textdegree{} steps at speed 5 and, on a stall, tries up to
+three bounded pushes (1.5\,s without motion ends each push), with 0xF7 on every exit.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Seven full-current stalls} against the CW stop (2\,s each in the
+    cycle runs, 1--1.5\,s in the creep runs, three of them pushes on request).
+    Current was not raised.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item With the belt off, turn the wrist side by hand and find what catches when
+    it is driven CW: pulley, tensioner, a screw head, a printed part on the frame.
+    \item Belt back on: the stop's raw value changes, so find it again with a slow
+    CW approach (\texttt{joint\_creep\_push.py}).
+    \item Watch the 0.2-rev CCW pattern after the new gears have run in.
+\end{itemize}
+
+\section{2026-12-04 (late) --- B clean, direction pass, wrist power loss, C catches once per motor rev}
+\label{sec:session-2026-12-04-late}
+Continues the evening section. Logs are in \texttt{docs/data/2026-12-04\_c\_rebuild/}.
+C's belt was off throughout; B's was on. The supply was power-cycled once near the end.
+
+\subsection{Joint B: clean at speed 15}
+\texttt{b\_pm20\_s15}: B alone, four legs ($+20$, $-20$, $-20$, $+20$\textdegree{}) at
+speed 15. Every leg landed within 0.014\textdegree{}, with \textbf{no dips below 5\% of
+cruise} (ramps excluded) and a return to raw $-10$. The owner judged it good. A second
+round (\texttt{b\_r1\_s15}) was stopped by the owner part-way through leg 3 (0xF7 sent
+first), at raw $-46{,}353$. Later, \texttt{b\_check5} went $+4.999$ / $-4.993$\textdegree{}.
+Driver unchanged: \texttt{SR\_vFOC}, 1600\,mA.
+
+\begin{caution}{Reporting threshold}
+At the owner's direction, only dips below 5\% of cruise count. The 30\% flag in
+\texttt{joint\_dense\_cycle.py} and the 60\% threshold in \texttt{joint\_hitch\_period.py}
+over-report, and a leg's start always shows a ``0\%'' dip that is just the ramp.
+\texttt{joint\_dips.py} (new) applies the 5\% rule and skips the first and last second.
+\end{caution}
+
+\subsection{ROS config review (no motion)}
+\texttt{arctos\_controller.yaml} and \texttt{arctos\_motor\_driver} in the
+\texttt{ros2\_arctos} workspace were checked against this repo. CAN IDs, board types and
+gear ratios match. Problems found, none fixed yet:
+\begin{itemize}
+    \item \textbf{Position moves are hard-coded to speed 100.} Y's gears slip above 25.
+    \item \textbf{The wrist is not mixed.} \texttt{B\_joint} and \texttt{C\_joint} each
+    drive one motor; the differential code is commented out.
+    \item \textbf{C's band is 0 to 0}, which \texttt{setJointLimits()} accepts, so every C
+    command is clamped to 0.
+    \item \textbf{After an emergency stop}, \texttt{command\_position} is reset from the
+    measured position (joint frame) but compared against inverted setpoints (motor frame),
+    so on an inverted joint the next move is wrong by twice its angle.
+    \item The band is checked in the motor frame on commands but in the joint frame on
+    read-back. That only matters for asymmetric bands.
+    \item \texttt{home\_position} and \texttt{opposite\_limit} predate the rebuilds.
+\end{itemize}
+
+\subsection{Direction pass: what ROS ``positive'' does}
+With \texttt{inverted: true}, a positive command sends direction byte \texttt{0x80}. All
+URDF origins have zero rotation, so the axes are world axes at the model's zero pose
+(upper arm vertical, forearm pointing horizontally forward). From the right-hand rule,
+positive is: X counter-clockwise seen from above; Y tips the upper arm forward; Z folds the
+elbow; A rolls the forearm clockwise seen from the gripper end. Each joint was sent
+5\textdegree{} in its ROS-positive direction and back, at speed 20. All four returned
+within 57 counts.
+
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+\textbf{Joint} & \textbf{Sent} & \textbf{Owner saw} & \textbf{Verdict} \\ \midrule
+X & CCW & CCW, then CW & matches the model \\
+Y & CW (byte) & CCW, then CW & opposite to Z: one of the two is wrong \\
+Z & CCW (byte) & CW, then CCW & opposite to Y \\
+A & CCW (byte) & CCW from the gripper end & \textbf{wrong: set \texttt{inverted: false}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Y and Z share the URDF axis $+x$, but from one viewpoint they turned opposite ways for
+the same command, so one of the two flags is wrong. Which one is still open: it needs
+``did Y tip forward or back'' and ``did Z fold or open''. B and C need a paired test with
+both belts on, because the model treats them as independent tilt and roll. No flags have
+been changed yet.
+
+\subsection{Incident: the wrist drivers lost power}
+Right after the pass, B read raw $-25$ (it had been at $-46{,}353$) and C read 0 (it had
+been at 6,430), and both read enable \texttt{01}. That is a power-up. X, Y, Z and A kept
+their counts, so only the wrist lost power. The owner said A ``looked weird''. A rolls the
+forearm, which carries the wrist wiring, so a cable or connector near A is the main
+suspect. X also moved from raw 2 to 1,290 (about 2.1\textdegree{}) with its coils off;
+the cause is unknown. The gripper still answered (angle 103). Afterwards B and C passed
+100-sample reliability checks with their settings intact.
+
+A was then moved 60\textdegree{} CW at speed 20 by \texttt{joint\_move\_watch.py} (new),
+which polls B and C and stops A if either drops out or jumps. A delivered
+$+59.986$\textdegree{} in 24.2\,s with no endstop, and B and C never moved more than
+1 count. So a plain A roll did not reproduce the dropout. An intermittent connection is
+still possible.
+
+\subsection{Joint C: a once-per-motor-rev CW catch, belt off}
+\begin{itemize}
+    \item A C move made by mistake (the owner meant A) and \texttt{c\_check5} both stalled
+    at the start. The driver ran the move: the position error grew steadily to
+    $-38{,}000$ in 3\,s while the encoder moved 7 counts.
+    \item After a full power cycle, CW still stalled at raw $-7$. 2\textdegree{} CCW went
+    clean, then 4\textdegree{} CW went clean through the spot, then the next CW leg
+    stalled at raw $-16{,}415$.
+    \item The two stalls are 16,408 counts apart, which is 1.0015 motor rev: \textbf{a CW
+    catch at one motor angle, once per revolution}, upstream of the belt. It is new since
+    the clean 360\textdegree{} belt-off runs earlier the same evening.
+\end{itemize}
+Suspects: the removed belt touching the motor pulley, a set screw or a shifted pulley
+rubbing once per turn, or debris in the pulley or the first gear stage. C is parked at the
+catch (raw $-16{,}408$) with its coils off. The owner asked to set aside the milder hitch
+in C.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{Wrong joint driven.} ``Move 60 deg clockwise'' was taken as C; the owner
+    meant A. C did not move (the catch above).
+    \item The owner stopped two actions (B round 1, and a log read). 0xF7 was sent to B
+    first, then the script was stopped.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Find C's once-per-rev catch at the parked position by turning the motor pulley
+    CW by hand. Then belt on, and re-find the downstream CW stop.
+    \item Settle Y versus Z (forward/back, fold/open), then flip A's and the wrong one's
+    \texttt{inverted} flags. Pair-test B and C directions with both belts on.
+    \item Wiggle the wrist cable near A while polling B and C to look for the dropout.
+    \item Fix the ROS driver issues above before any ROS motion.
+    \item Home A after its magnet is moved; home X/Y/Z again after the power cycle.
+\end{itemize}
+
+\section{2026-12-21 --- Endstop magnets on A, B and C; both wrist sensors are on B}
+\label{sec:session-2026-12-21}
+The owner had refitted the endstop magnets on A, B and C and asked for each to be tested.
+Both wrist belts (B and C) were on. Logs are in \texttt{docs/data/2026-12-21\_endstops/}.
+The supply was switched off and on many times during the session (the owner's usual
+stop), so every encoder count below is relative to the power-up it was taken in.
+
+\begin{caution}{Both wrist endstops are wired to B's driver}
+The wrist has two sensors (one at each end of the wrist's travel), and \textbf{both
+report on B's driver (0x05)}: one on \texttt{En} (bit 0, \texttt{0x02}), one on
+\texttt{Dir} (bit 1, \texttt{0x01}), active low, idle \texttt{0x03}. Because the wrist is a
+differential, a move of C alone can carry the wrist onto a sensor, and the trigger shows on
+\textbf{B}, not on C. For any wrist move, whichever motor turns, watch B's IO byte
+(\texttt{joint\_endstop\_sweep.py --io-of 0x05}). A long stretch of this session was lost
+watching C's IO byte while C drove the wrist onto a sensor wired to B.
+\end{caution}
+
+\subsection{Read-back}
+A, B and C answered, IO \texttt{0x03} at rest. Settings via \texttt{0x00} followed by the setting code: all
+three \texttt{SR\_vFOC} (\texttt{82 05}), remap on (\texttt{9E 01}), 16 microsteps, hold
+\texttt{9B 04}. Current 1600\,mA on A and B, 1200\,mA on C. \texttt{0x85} reads
+\texttt{00} on B and \texttt{01} on C; it was not changed and turned out to be irrelevant.
+(The reply's first byte is the setting's code, not \texttt{0x00}; match on that.)
+
+\subsection{Joint A: one sensor, S pole on Dir}
+\begin{itemize}
+    \item 90\textdegree{} CCW at speed 10 (\texttt{a\_ccw90\_s10}): IO \texttt{0x03} on all
+    19,278 samples (268\,Hz, one per $\approx$0.005\textdegree{}). With the magnet held on
+    the sensor: \texttt{0x03} on 3,986 polls. The sensor's LED was dark.
+    \item The owner found a bad connection: plugging and unplugging made it flicker. After
+    that the sensor's power LED was on, but neither pole LED lit with the mounted magnet,
+    and 15\textdegree{} CW and back twice showed no edge.
+    \item After the owner's next adjustment the sensor read the S pole: IO \texttt{0x01}
+    (\textbf{bit 1, Dir}). From there, 15\textdegree{} CW and back at speed 10
+    (\texttt{a\_*\_c}): release at $+1.687$ to $+1.799$\textdegree{} (raw 3,685--3,931)
+    with three flickers over 0.11\textdegree{}; re-trigger coming back at raw 3,246
+    ($+1.49$\textdegree{}), one clean edge; return to raw $-5$. A later back-off released
+    at raw 3,693 with one clean edge. Hysteresis $\approx$0.2--0.3\textdegree{}.
+    \item \textbf{A has one sensor}, not two as the README said. The N pole never showed.
+\end{itemize}
+
+\subsection{Joint B alone}
+\begin{itemize}
+    \item 15\textdegree{} CW and back at speed 10 with C's belt on: no edge.
+    \textbf{13 stops below 5\% of cruise} (57--154\,ms, real stick-slip at 6\,ms
+    sampling: e.g.\ held, then a 528-count jump in 25\,ms) and a 123-count (0.04\textdegree{})
+    return error. On 12-04, with C's belt off, B had none. Driving B alone now also drags
+    C's side of the differential.
+    \item CCW search: 50.5\textdegree{} (stopped by the owner), then 5\textdegree{} steps at
+    speed 5, no edge. During one step B went silent for 17\,s: a supply cut.
+    \item After that power-up B read \texttt{0x02} (En). 10\textdegree{} CW: released at
+    raw 21,686. Back CCW: \textbf{triggered at raw 12,696}, one clean edge, stopped 76
+    counts past. Back-off released at raw 22,940 (the release moved 0.4\textdegree{} between
+    passes). Hysteresis $\approx$2.9\textdegree{}.
+    \item 90\textdegree{} CW at speed 10 from there: no edge.
+\end{itemize}
+
+\subsection{Joint C alone, before the wiring was understood}
+\begin{itemize}
+    \item The first CCW move was the wrong way for the owner; stopped at 15.8\textdegree{}.
+    \item CW at speed 5 with a 0.7\,s stall stop: a hard stall at raw $-2{,}302$ after two
+    short holds (springback 155 counts with coils off). The next push ran 5.3\textdegree{}
+    and stalled at raw $-18{,}523$, \textbf{0.99 motor rev} later (12-04: 1.0015). The next
+    push did not move (5 counts). The one after ran about 37\textdegree{} clean until the
+    owner stopped it. A later stall was 7.79 motor rev on, so not every catch is at one
+    motor angle. The owner ruled out the set screw and noted the motor ran well belt-off.
+    \item After a power cycle C ran 10\textdegree{} CW in steps, 20\textdegree{} CCW and
+    20\textdegree{} CW with \textbf{no hard catch}. At speed 5 the 5\% rule flags 160--190
+    stops per 20\textdegree{} leg, every $\approx$0.3\,s, which matches the time-locked
+    ripple seen on 12-04 and is probably not mechanical.
+    \item The owner saw the wrist reach a sensor, but C's IO never changed. C's sensor was
+    rewired and then replaced; the replacement's LED lit under a magnet and C still read
+    \texttt{0x03}. Then the owner found both sensors wired to B (caution above).
+\end{itemize}
+
+\subsection{Both wrist sensors confirmed on B}
+\texttt{joint\_io\_watch.py} on B, magnet by hand: one sensor gave \texttt{0x01} (Dir)
+twice (0.2\,s and 1.5\,s), the other \texttt{0x02} (En) twice (0.9\,s and 1.5\,s). Every
+edge was clean.
+
+\subsection{C driving the wrist onto the Dir sensor}
+With \texttt{--io-of 0x05}: after short steps, \textbf{B's Dir triggered at C raw
+$-84{,}545$} and C stopped 80 counts later. Backing off, it released at C raw
+$-74{,}541$: 3.2\textdegree{} of hysteresis.
+
+After the next power-up the edge came at C raw $-14{,}341$, but backing off did not clear
+it for about 32\textdegree{} (cleared at raw 85,654). Three approach/back-off cycles from
+there:
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Cycle} & \textbf{Trigger (C raw)} & \textbf{Clear (C raw)} \\ \midrule
+before & --- & 85,654 \\
+1 & 82,029 & 87,906 \\
+2 & 84,795 & 90,233 \\
+3 & 86,902 & 91,627 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Both edges \textbf{walk the same way by 0.7--0.9\textdegree{} per cycle}. Backlash
+would give a fixed offset, so C's encoder and the wrist are slipping apart a little each
+cycle: belt teeth skipping, or a pulley slipping. That probably also explains the
+apparent 32\textdegree{} zone. Not yet confirmed. The check is to put marks across the belt
+and both pulleys and repeat the cycles.
+
+Then C went 60\textdegree{} away from the sensor (11.4\textdegree{} at speed 5,
+48.6\textdegree{} at speed 15, no stall): no En edge in that range.
+
+\subsection{First roll}
+\texttt{joint\_pair\_move.py c cw 90 b ccw 90 --speed 10}: C $-90.05$\textdegree{}, B
+$-90.01$\textdegree{}, within 0.2\textdegree{} of each other throughout, 101\,s, no
+sensor on B or C. The owner stopped further roll. How far the gripper actually rolled
+(needed to size a 360\textdegree{} roll) is not recorded. Before this move the owner said
+a sensor is connected to C for this test, which conflicts with the finding that both wrist
+sensors are on B. That still needs clearing up.
+
+\subsection{Tools added}
+\begin{itemize}
+    \item \texttt{joint\_endstop\_sweep.py}: one joint, IO polled every loop (about
+    250\,Hz), \texttt{--io-of} for the wrist. The default mode refuses to start on a
+    triggered sensor and stops when either sensor triggers (the owner's rule).
+    \texttt{--backoff} starts only on a triggered sensor and stops when both inputs clear.
+    It also stops on a stall, a timeout, the joint going silent for over 1\,s, or a watched
+    joint moving.
+    \item \texttt{joint\_io\_watch.py}: read-only IO watch that prints \texttt{NO REPLY}
+    when the driver drops off, so a hand test with the supply off is not mistaken for a
+    dead sensor.
+\end{itemize}
+
+\subsection{Incidents and corrections}
+\begin{itemize}
+    \item \textbf{Watched the wrong driver.} C's IO was watched for a sensor wired to B,
+    and a wiring/\texttt{0x85} hunt on C followed.
+    \item \textbf{Hand tests during supply cuts.} Twice the watcher showed \texttt{NO
+    REPLY} partway through. Once I told the owner C was answering before the dropout line
+    had appeared.
+    \item \textbf{A false IO reading:} my own 0x34 query, looped back by socketcan,
+    appeared in the watcher as \texttt{IO 0x3A}.
+    \item \textbf{Script bugs found during the session:} it skipped every check while the
+    joint was silent; the final line printed the moving joint's IO, not the watched one
+    (stops were correct, only the summary was wrong); one repeat loop aborted because it
+    grepped for the wrong stop message. An approach started while already on the sensor
+    had no edge to catch and ran about 5.6\textdegree{} until the owner stopped it, which
+    is what led to the refuse-to-start rule.
+    \item \textbf{Direction guesses on C were wrong twice} (``wrong way'', ``no''). Ask
+    ``same way or reverse'' when it is not explicit.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Mark the belt and pulleys on C and repeat the three Dir cycles to confirm
+    or rule out slip.
+    \item Find the En edge by driving the wrist, and record each sensor's position in both
+    motors' counts.
+    \item Find out how far the gripper rolled per 90\textdegree{} of paired motor travel,
+    then do the 360\textdegree{} roll. Clear up whether anything is wired to C.
+    \item A: home on the S-pole edge (one sensor).
+\end{itemize}
+Most of these were superseded later the same day; see the next section.
+
+\section{2026-12-21 (later) --- Wrist roll: loose belts skipped teeth, C's input is a once-per-turn roll sensor}
+\label{sec:session-2026-12-21-roll}
+Logs are in \texttt{docs/data/2026-12-21\_roll/}. The scratch scripts used are in its
+\texttt{scripts/} folder (not yet merged into the package). All moves were
+\texttt{joint\_pair\_move.py} or a copy of it, at speed 10--15, with the 1\textdegree{}
+lag guard on. ``Degrees'' below are joint degrees on the 67.82 scale that
+\texttt{joint\_move.JOINTS} uses, \textbf{not} wrist degrees; see the ratio subsection.
+
+\begin{caution}{C's input is now a roll sensor}
+C's driver (0x06) input goes low (\texttt{0x03}$\rightarrow$\texttt{0x01}, Dir) at
+\textbf{one spot in the gripper's roll}. The owner confirmed by eye that one full
+gripper turn ran between two trips. The tilt (up/down) endstops are still both on B.
+Moving C CCW while this input is low did nothing (0 counts) while B ran alone until the
+lag guard stopped both. So C's driver appears to block motion toward this input. Moving
+C CW backs off it. The limit setting has not been read back.
+\end{caution}
+
+\subsection{Loose belts: rolls that tilted the wrist down}
+\begin{itemize}
+    \item 20\textdegree{} roll and back, then six more rounds (\texttt{roll\_*},
+    \texttt{r1}--\texttt{r6}): C's input tripped on every return leg at a C raw count
+    that rose by 1.5--2.2\textdegree{} per round (2,072 $\rightarrow$ 35,136), and
+    cleared 0.4--1.0\textdegree{} into each out leg. I first read this as an input
+    unrelated to position. It was the wrist slipping relative to the motors.
+    \item The owner saw neither the tilt magnet nor its sensor move, but the wrist did move.
+    A paired ``roll'' C cw + B ccw (\texttt{rev\_full}) \textbf{tilted the wrist down}
+    and stopped on B's Dir sensor 59\textdegree{} in. The encoders stayed within
+    0.17\textdegree{} of each other the whole time, but the owner saw C's side moving
+    faster than B's. A 15\textdegree{} paired back-off did not clear B's sensor.
+    \textbf{C alone CCW lifts the wrist.} It cleared after 14.6\textdegree{} of C, and
+    80\textdegree{} of C raised it about 40\textdegree{}, roughly 2\textdegree{} of C
+    per degree of tilt.
+    \item The reverse pairing (C ccw + B cw, \texttt{roll30}) also tilted the wrist down
+    (owner stopped it at 11.9\textdegree{}). The next try rolled cleanly for
+    15.9\textdegree{} until C's input stopped it, then a longer run rolled for a while,
+    dropped onto B's Dir sensor at 33\textdegree{}, and needed 23.3\textdegree{} of C
+    alone to clear.
+    \item Cause, per the owner: \textbf{the wrist belts were too loose and skipped teeth.}
+    The motor-side encoders cannot see this. A skip lets that side stop driving, and the
+    wrist sags under its own weight in whichever direction is moving.
+\end{itemize}
+
+\subsection{After tightening the belts}
+The supply was cycled during the work, so the counts restart at 0 here.
+\begin{itemize}
+    \item 30\textdegree{} each way (\texttt{roll30\_tight*}): pure roll by eye, motors
+    within 0.17\textdegree{}, returned to within 11 counts of zero.
+    \item C ccw + B cw for 360\textdegree{} (\texttt{roll360}): C's input stopped it at
+    $+102.9$\textdegree{} (C raw 317,740). Continuing the same way (\texttt{roll360\_rest})
+    \textbf{C did not move at all}; B ran 1.0\textdegree{} alone and the lag guard stopped
+    both.
+    \item The other way, C cw + B ccw (\texttt{rev\_other}, \texttt{rev\_other2}): cleared
+    the input 2.6\textdegree{} in. At about 21\textdegree{} \textbf{C's motor slowed}
+    (21.07 $\rightarrow$ 21.80\textdegree{} while B did 1.5\textdegree{}) and the lag
+    guard tripped. That's a load spike seen on the motor-side encoder, consistent with C's
+    known CW catch. Resumed: clean to the next trip, motors within 0.69\textdegree{}.
+    \item \textbf{Trip to trip, one full gripper turn: 478,207 counts =
+    154.9\textdegree{}} (C raw 317,738 $\rightarrow$ $-160{,}469$). The two directions'
+    trips are exactly one turn apart ($+102.9$ and $-52.0$\textdegree{} from zero), so
+    it's one sensor position seen from both sides. Band width about 2.5--3\textdegree{}.
+    \item The owner saw a small dip afterwards, explained by two $\approx$1\textdegree{}
+    motor mismatches (B alone while C was blocked, and C's catch). Rolled 5\textdegree{}
+    off the sensor, then 2\textdegree{} of C alone to lift it.
+\end{itemize}
+
+\subsection{Wrist ratios (measured)}
+\begin{center}
+\begin{tabular}{lrl}
+\toprule
+\textbf{Motion} & \textbf{Measured} & \textbf{Note} \\ \midrule
+Roll, both motors & 154.9\textdegree{} per wrist turn & 29.2 motor rev per turn per motor \\
+                  & 1 wrist \textdegree{} $\approx$ 1,328 counts & script ``N\textdegree'' $\approx$ 2.32N\textdegree{} of roll \\
+Tilt, C alone     & $\approx$2\textdegree{} per wrist \textdegree{} & by eye (``about halfway'' after 40) \\
+\bottomrule
+\end{tabular}
+\end{center}
+The Arctos docs list B and C at 1:67.82 but ArctosGUI's \texttt{gear\_ratios} uses
+33.91 for both (half), marked ``theoretical, untested''. The tilt figure is by eye;
+measure it against the two B sensors.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item I tagged C's input as unrelated to position before the loose belts were found,
+    and reported ``trip walking'' as a sensor fault. It was belt skip.
+    \item A repeat loop reported ``failed'' only because its last abort-check
+    \texttt{grep} returned 1.
+    \item \texttt{grep -v "t="} also hid the lag-guard message (it contains ``at t='');
+    filter on \texttt{"\^{}  t="}.
+    \item The owner said ``stop'' twice; I sent \texttt{0xF7} and coils-off to both first,
+    then stopped the script. Once the run had already stopped on B's sensor.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Calibrate the arm (see the calibration plan once agreed): home the roll on C's
+    input, approached from the C cw side.
+    \item Read back C's limit settings (\texttt{0x00 0x9E}, and the limit enable) without changing them.
+    \item Measure tilt per motor degree between B's En and Dir sensors with both motors.
+    \item Fix C's CW catch before relying on long C-cw rolls.
+    \item Put \texttt{--start-low} into \texttt{joint\_pair\_move.py}.
+\end{itemize}
+
+
+\section{2026-12-21 (late) --- Endstop pass, base frame, and all six joints calibrated}
+
+The owner's plan: hit every endstop in order and back off 5\textdegree, then home each
+joint on its sensor, move it by eye to the model's zero pose, and set the zero there with
+\texttt{0x92}. Every move ran at speed 30 or less (Y 25 at most: its gears slip above that),
+and the wrist always moved as a pair (both B and C) so a tilt did not roll it.
+
+\subsection{Endstop pass}
+\begin{center}
+\begin{tabular}{p{0.2\textwidth}p{0.42\textwidth}p{0.3\textwidth}}
+\toprule
+Joint & Result & Note \\
+\midrule
+Wrist roll (C input) & trip 111.6\textdegree{} into the roll, released 2.0\textdegree{} back & paired roll, speed 30 \\
+Wrist down (B Dir)   & trip 35.8\textdegree, released 2.5\textdegree & paired tilt \\
+Wrist up (B En)      & trip 73.9\textdegree, released 2.7\textdegree & paired tilt \\
+A                    & trip 4.97\textdegree, released 0.10\textdegree & one sensor \\
+Z                    & two sensors 125.7\textdegree{} apart; the CCW one needs 6.1\textdegree{} to clear & \\
+Y                    & CW sensor (IN\_1, io \texttt{0x0E}) releases in 1.7\textdegree & CCW sensor (io \texttt{0x0D}) tripped at 164.5\textdegree{} vs 158.2\textdegree, 12.7\textdegree{} to clear: gear slip suspected \\
+X                    & CW trip at 314.6\textdegree; unwinding CCW it tripped at 344.1\textdegree & sensor arc about 10\textdegree \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Base frame}
+The owner chose X's zero with the arm facing $+x$, toward X's motor. The URDF had X's motor
+pod at $+y$ and the arm at zero along $-y$, so both \texttt{arctos.xacro} files
+(\texttt{urdf/} and \texttt{urdf/base\_xyz/}) were changed: \texttt{base\_link} visual turned
+$-\pi/2$ about $z$, \texttt{X\_joint} origin turned $+\pi/2$, inertia moved to match. Checked
+with \texttt{check\_urdf}: the motor pod moved from $(0, 0.207, 0.07)$ to $(0.207, 0, 0.07)$ and
+the gripper at zero from $(0.002, -0.333, 0.568)$ to $(0.333, 0.002, 0.568)$. The SRDFs use an
+identity world$\to$\texttt{base\_link} joint and needed no change. Committed in
+\texttt{ros2\_arctos} as \texttt{e0b8b6a} on \texttt{dev}, with \texttt{rviz/arctos\_frame.rviz}
+(large \texttt{base\_link} axes); not pushed.
+
+\subsection{A's direction label}
+The owner reported that a move the scripts called ``ccw'' turned A clockwise as seen from A's
+motor looking toward the end effector. A's cw byte is now \texttt{0x80} in
+\texttt{joint\_move.JOINTS} and \texttt{joint\_move\_watch.py}. Results logged before this
+use the old label (old ``ccw'' = new ``cw''). The ROS \texttt{inverted} flag for A has not
+been changed yet.
+
+\subsection{Calibration recipes}
+Each zero is a fixed number of encoder counts from where the sensor trips, approached
+from the side listed. Zeros are lost at every power-off; \texttt{home\_all.py} repeats these.
+\begin{center}
+\begin{tabular}{p{0.08\textwidth}p{0.17\textwidth}p{0.24\textwidth}p{0.38\textwidth}}
+\toprule
+Joint & Zero pose & Approach to the sensor & Then \\
+\midrule
+X & arm facing $+x$ & CCW, speed 5, IN\_2 (io \texttt{0x0D}) & back off CW until clear; CW to trip $-$ 17,236 (28.05\textdegree) \\
+Y & upper arm vertical & CW, speed 10, IN\_1 (io \texttt{0x0E}) & back off CCW until clear; CCW to trip $-$ 304,250 (44.57\textdegree) \\
+Z & forearm horizontal & CW, speed 10, IN\_1 (io \texttt{0x02}) & back off CCW until clear; CCW to trip $+$ 582,571 (85.34\textdegree) \\
+A & owner's chosen roll & CW (new label), speed 10 & carry on CW through the sensor to trip $-$ 200,974 (92.0\textdegree) \\
+Wrist tilt & in line (``good enough for now'') & C cw + B cw to B's Dir & C ccw + B ccw: C $+$141,436, B $-$141,247 (45.8\textdegree) \\
+Wrist roll & the roll sensor itself & C ccw + B cw, speed 10 & zero B and C at the trip; park 5\textdegree{} off \\
+\bottomrule
+\end{tabular}
+\end{center}
+Repeatability: X's trip repeated within 0.01\textdegree, Y's within 0.02\textdegree, the
+roll sensor within 48 counts (0.016\textdegree). A's driver lets A move through its own
+triggered sensor, unlike C's. A's sensor is about 6.4\textdegree{} wide and flickers
+four times within 0.02\textdegree{} at its leading edge. With A at zero, B's Dir is the
+\emph{top} tilt sensor; Dir and En were 77.5\textdegree{} of paired travel apart.
+
+\subsection{\texttt{home\_all.py}}
+New in \texttt{arctos\_can\_control}. Runs the recipes above in order (X, Y, Z, A, wrist),
+asking before each joint (\texttt{--yes} skips that, \texttt{--only} picks joints,
+\texttt{--dry-run} prints the plan). It aborts, with \texttt{0xF7} to every joint and the coils
+off, on: a stall, a joint going silent, a search that reaches its cap with no trip, the wrong
+sensor tripping, B and C more than 1\textdegree{} apart, or a joint starting on a sensor (it
+does not guess which way is clear). It has not been run on the arm yet.
+
+\subsection{Gripper}
+Query, open (118\textdegree), close (100\textdegree{} then rest at 103\textdegree) and
+set 109\textdegree{} all replied on \texttt{0x17} with signature \texttt{A5} and the commanded
+angle, and the node stayed on the bus. The owner confirmed by eye that the jaws opened and
+closed, which settles the open question from 2026-11-20.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item C's CW catch stopped paired moves three times at the same C count ($\approx -57{,}160$
+    that power-up); a back-and-forward did not clear it. The owner freed it by hand twice.
+    \item I started homing Z when the owner meant X, and moved the wrist the wrong way twice
+    after an ambiguous ``back''. Each time the owner said stop and I sent \texttt{0xF7} first.
+    \item X was 8.4\textdegree{} off on a re-home after a power cycle (or hand move), and was redone from its sensor.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Run \texttt{home\_all.py} after the next power-up, one joint at a time, and watch it.
+    \item Mirror the real arm in RViz (encoders $\to$ \texttt{/joint\_states}) before commanding any
+    motion from ROS. This checks zero pose, directions and ratios together.
+    \item Fix the ROS \texttt{inverted} flags (A, and the Y/Z one from 2026-12-04).
+    \item Find and fix C's CW catch.
+    \item Recheck the wrist tilt zero (``good enough for now'') and Y's CCW sensor slip.
+\end{itemize}
+
+
+\section{2026-12-21 (night) --- RViz mirror, directions checked, and a safety layer}
+
+\subsection{RViz mirror}
+\texttt{joint\_state\_mirror.py} (new, read-only) polls the six encoders and the gripper at
+10\,Hz and publishes \texttt{/joint\_states}, so RViz shows the real arm. It sends only queries.
+Wrist mapping, from the paired runs: tilt $= (B - C)/2$ and roll $= (B + C)/2 \times 360/154.9$,
+both on the 67.82 scale. The owner checked every joint by eye with 10\textdegree{} out-and-back
+moves: X, Z, A and the roll matched; \textbf{Y and the wrist tilt were reversed} and are now
+flipped. The mapping lives in one place, \texttt{arm\_safety.raw\_to\_q}, and the mirror uses it.
+
+\subsection{The ROS driver is not safe to execute from RViz}
+\texttt{arctos\_moveit\_config}'s \texttt{demo.launch.py} loads
+\texttt{arctos\_interface/ArctosInterface}, the real CAN driver, not mock hardware. That driver adds
+old \texttt{zero\_position} offsets on top of today's zeros, marks every joint
+\texttt{inverted: true}, has \texttt{requires\_homing} on X/Y/Z, and drives B and C as independent
+joints with no differential. Nothing was executed through it.
+
+\subsection{Safety layer: \texttt{arm\_safety.py}}
+\texttt{joint\_move.py}, \texttt{joint\_pair\_move.py} and \texttt{joint\_endstop\_sweep.py} now call
+it before any motion frame. It refuses a move unless:
+\begin{enumerate}
+    \item \textbf{Positions are trusted.} The live counts must match the last record. The record
+    is kept in \texttt{\textasciitilde/.arctos\_arm\_state.json} and written by \texttt{home\_all.py}, by every
+    guarded move, or by \texttt{arm\_safety.py accept} after checking RViz. This catches a power cycle,
+    a hand move, or a move by an unguarded script.
+    \item \textbf{Soft limits} hold along the whole path (URDF degrees): X $-170\ldots{+25}$,
+    Y $-42\ldots{+120}$, Z $-82\ldots{+37}$, A $\pm 90$, tilt $-43\ldots{+29}$, roll $\pm 170$.
+    These sit a few degrees inside the endstops. A, X's CW side and the roll are guesses for the cables, to be confirmed.
+    \item \textbf{The surface:} every link from Link\_2 out, the gripper and both jaws included, stays
+    30\,mm above the base's underside.
+    \item \textbf{Self-collision:} non-adjacent bodies, base included, stay 15\,mm apart.
+\end{enumerate}
+The path is checked in steps of 1\textdegree{} or less, using the URDF's collision meshes sampled
+every 4\,mm. A bounding-box pre-test brings a check down to about 2\,ms. During a move, a joint
+that runs more than 1\textdegree{} past its soft limit is stopped. \texttt{--unhomed} skips
+every check, for homing and calibration only.
+
+Tested offline: X 10\textdegree{} allowed; X 40\textdegree{} CCW refused at +26\textdegree;
+Y 60\textdegree{} allowed; Y 110\textdegree{} refused (gripper within 24\,mm of the surface);
+tilt 60\textdegree{} refused at +30\textdegree. A probe at Y 60, Z 37 found the gripper
+against the base. Not covered: anything outside the URDF (table edge, stand, cables,
+objects, people), slip, and unguarded tools (old scratch scripts, the ROS driver). Three pairs
+already touch in the CAD at zero (gripper--Link\_4, gripper--Link\_5, Link\_4--Link\_6), so they
+can't be checked by distance.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item The owner's ``opposite direction for this'' arrived mid-run and I guessed the roll;
+    it was the tilt. Fixed after the owner clarified.
+    \item This repo's \texttt{.git} had 83 empty object files from the 12:07 commit
+    (\texttt{cba6cab}), probably from a crash while it was being written. The commit was already on
+    GitHub. With \texttt{.git} backed up first, the empty files were deleted and
+    \texttt{git fetch} restored them; \texttt{git fsck} is clean.
+    \item At the end of the session every driver went silent, with no bus errors, which usually means the supply was off.
+    \textbf{Today's zeros are gone}, so the arm needs \texttt{home\_all.py} before its next guarded move. The safety layer has not been tested on the live arm.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item First live \texttt{home\_all.py}, one joint at a time; then check \texttt{arm\_safety.py status}.
+    \item Confirm the cable limits (A, X, roll) and the 30/15\,mm margins.
+    \item Mock-hardware copy of the MoveIt config to plan in RViz without the real arm; then either a
+    guarded bridge or a fixed driver before executing on the arm.
+    \item C's CW catch; the wrist tilt zero (``good enough for now''); Y's CCW sensor slip.
+\end{itemize}
+
+
+\section{2026-12-21 (after power-up) --- Tip to x, y, z; the wrist tilt is 2.324:1}
+
+\subsection{Restart}
+The supply came back on with the arm still in the zero pose, except the wrist roll, which had
+been parked 5\textdegree{} off its sensor. I rolled the wrist back onto the roll sensor
+(C ccw + B cw, \texttt{--unhomed}); it tripped 4.6\textdegree{} in. B and C were zeroed there
+and parked 5\textdegree{} off again. The owner compared the arm with the RViz mirror, and the
+positions were then accepted as trusted.
+
+\subsection{First Cartesian move}
+Target: the tip at $(0, 15, 1)$\,in. Two problems:
+\begin{itemize}
+    \item $+y$ needs X at $+90$\textdegree, past X's sensor at $+28$\textdegree. The owner
+    approved going round the other way, so X's soft limit is now $-275$\textdegree.
+    \item At 1\,in the gripper body would be 15\,mm from the table, inside the 30\,mm margin.
+    The owner chose 2\,in.
+\end{itemize}
+Run in this order: X 270\textdegree{} CW, wrist tilt, Z, A, then Y 64.3\textdegree{} forward last.
+Every move arrived within 0.05\textdegree. Y, Z, A and the wrist hold with their coils on.
+
+\subsection{\texttt{goto\_xyz.py}}
+New. \texttt{goto\_xyz.py X Y Z [--units in|mm|m] [--down] [--dry-run] [--yes]}. It:
+\begin{itemize}
+    \item solves inverse kinematics on the URDF for the jaw tip;
+    \item with \texttt{--down}, requires the roll axis to point straight down (within 2\textdegree);
+    \item picks the solution needing the least joint travel;
+    \item tries a few move orders until every move passes \texttt{arm\_safety}'s path check;
+    \item runs each move through the guarded scripts.
+\end{itemize}
+Solving takes about 20\,s. Used to lift the tip 2\,in to $(0, 15, 4)$\,in, then to point it down.
+
+\subsection{Wrist tilt ratio and zero}
+The first \texttt{--down} pose came out about 45\textdegree{} over-tilted, pointing back toward
+the base. Tilt had been taken as 1:1 on the 67.82 scale, but it shares the roll's ratio,
+\textbf{2.324 real degrees per scale degree} (a 1:1 bevel differential). That put the error at
+41.8\textdegree. So the tilt sensors are really about 180\textdegree{} apart (Dir at
+$-106$\textdegree, En at $+74$\textdegree), and the tilt soft limits are now
+$-100\ldots{+68}$\textdegree. After that fix the gripper was 5\textdegree{} off. I first applied
+the offset with the wrong sign (``the other way''). With \texttt{TILT\_OFFSET\_DEG} $= +5$ the
+owner confirmed the gripper vertical. Both values live in \texttt{arm\_safety.py}, which the
+mirror and \texttt{goto\_xyz.py} share.
+
+\subsection{C strains and hunts while holding}
+After a tilt that drove C CW and ended 0.07\textdegree{} short, C kept straining with its coils
+on: position error $-631$, creeping CW. \texttt{0xF7} did not clear it; coils off then on did.
+Then it hunted back and forth. With its coils off it sat still, and the wrist held (gripper down,
+B holding). Most likely the CW catch fighting the closed loop. C also once read 55 for an
+instant while its coils were off. No driver setting was changed.
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Measure the real tip against the model at a few points. AprilTags later for closed-loop accuracy.
+    \item Release C's coils after wrist moves, or find the catch.
+    \item URDF pull request to \texttt{ros2\_arctos} (needs a fork on the owner's GitHub).
+\end{itemize}
+
+
+\section{2026-12-21 (end) --- Pick, go home, place: repeatability and speed}
+
+\subsection{Pick and place}
+The owner closed the gripper on an object at the tip pose $(0, 15, 2.5)$\,in, gripper down. The
+arm then ran these steps:
+\begin{enumerate}
+    \item lifted it 2\,in;
+    \item went to all joint zeros (X back 270.5\textdegree{} only once the arm was lifted; roll left parked);
+    \item came back;
+    \item lowered it onto the recorded pose;
+    \item opened.
+\end{enumerate}
+Return to the recorded counts: within 0.003\textdegree{} on every motor except X (0.047\textdegree,
+about 0.3\,mm at 15\,in). A second pick from home, Y at 25 and the rest at 40, reached the grip pose
+within the same numbers. These are encoder numbers: they measure repeatability of the counts, not
+of the tip.
+
+\subsection{Speed}
+The owner asked for a full pick in under 30\,s. From home, Y has 64\textdegree{} of travel, which takes
+64\,s at its measured slip limit (speed 25), so 30\,s is not possible from home. The owner kept
+Y at 25. The one-joint-at-a-time run took 134\,s: 93\,s to reach the spot above the object, 20\,s
+down, 20\,s to lift. About 4--5\,s per move was script overhead (start-up, safety model, coil
+enable, settle, record), not motion.
+
+\subsection{\texttt{motion.py}: all joints together (not yet run on the arm)}
+The owner confirmed the joints may move at the same time. \texttt{motion.move\_together} runs in one
+process:
+\begin{itemize}
+    \item it gives each motor a whole-number speed so the motors finish together, within the caps (Y 25, others 40);
+    \item rounding means they need not finish exactly together, so it checks the actual timed path, each motor at its own constant speed, with \texttt{arm\_safety};
+    \item it stops every motor on a stall, a motor falling behind its own plan (bind, catch, slip), an endstop, a soft limit, silence or overrun;
+    \item gravity joints keep their coils on, even after a stop.
+\end{itemize}
+\texttt{goto\_xyz.py} now uses it by default. If that path isn't safe, or with \texttt{--sequential},
+it moves one joint at a time, still in one process. The home-to-pick move would take about 62\,s,
+still set by Y. Checked offline only.
+
+\subsection{Next session}
+\begin{itemize}
+    \item Zeros are lost at power-off. Re-home (\texttt{home\_all.py}, first live run), or roll-only re-home plus \texttt{accept} if the arm is visibly at home.
+    \item First live test of \texttt{motion.py}: small moves first.
+    \item Then \texttt{goto\_xyz.py X Y Z [--down]}.
 \end{itemize}
 
 \newpage
