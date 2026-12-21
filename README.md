@@ -35,7 +35,9 @@ All six direction mappings are confirmed; all four 42Ds have limit port remap en
 +x toward X's motor). `home_all.py` repeats the homing after each power-up. The RViz mirror
 (`joint_state_mirror.py`) shows the real arm, with every joint's direction checked by eye. Every
 guarded move now goes through `arm_safety.py`, which checks joint limits, the surface and
-self-collision. **Zeros are lost at power-off; re-home first.**
+self-collision. `goto_xyz.py X Y Z --down` puts the tip at a point with the gripper facing down
+(confirmed vertical by eye). The wrist tilt is 2.324:1 on the motor scale, like the roll. **Zeros
+are lost at power-off; re-home first.**
 
 **Next up:** first live run of `home_all.py`, one joint at a time; confirm the cable limits (A, X,
 roll) in `arm_safety.SOFT_LIMITS`; fix C's CW catch; fix the ROS driver (old offsets, `inverted`
@@ -227,6 +229,7 @@ All in `ros2_package/arctos_can_control/arctos_can_control/`.
 | `home_all.py` | Home every joint to the calibrated zero pose after a power-up; asks before each joint. `--dry-run` shows the plan. |
 | `arm_safety.py` | The safety check every guarded move goes through: trusted positions, soft limits, surface, self-collision (from the URDF meshes). `status`, `check`, `accept`. |
 | `joint_state_mirror.py` | Read-only: encoders to `/joint_states`, so RViz shows the real arm. |
+| `goto_xyz.py` | Move the gripper tip to x, y, z in the base frame (inches by default); `--down` points the gripper straight down. Plans through `arm_safety`, asks before moving. |
 | `joint_dense_cycle.py` | One-process CW/CCW cycle logging ~170 Hz to CSV. |
 | `joint_hitch_period.py` | Finds speed dips in that CSV and the rotation period they lock to. |
 

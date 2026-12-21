@@ -56,6 +56,12 @@ CPR = 16384
 GEAR = {"x": 13.5, "y": 150.0, "z": 150.0, "a": 48.0, "b": 67.82, "c": 67.82}
 IDS = {"x": 0x01, "y": 0x02, "z": 0x03, "a": 0x04, "b": 0x05, "c": 0x06}
 ROLL_PER_SCALE_DEG = 360.0 / 154.9
+# Tilt shares the roll's ratio (a bevel differential with 1:1 bevels). Found 2026-12-21
+# when a "straight down" pose came out ~45 deg over-tilted with tilt taken as 1:1.
+TILT_PER_SCALE_DEG = 360.0 / 154.9
+# The tilt zero was set by eye ("good enough for now"). A straight-down pose then leaned
+# 5 deg off; correcting with -5 made it worse (owner: "the other way"), so it is +5.
+TILT_OFFSET_DEG = 5.0
 
 # URDF-joint signs, checked by eye against RViz on 2026-12-21 (joint_state_mirror.py).
 SIGN = {"x": 1, "y": -1, "z": 1, "a": 1, "tilt": -1, "roll": 1}
@@ -65,18 +71,18 @@ RAW_RISING = {"x": "ccw", "y": "cw", "z": "ccw", "a": "ccw", "b": "cw", "c": "cc
 
 # Soft limits in URDF joint degrees (the RViz mirror's numbers), from the
 # 2026-12-21 endstop positions relative to the calibrated zeros:
-#   X  home sensor trips at +28.05; CW side limited for the cables.
+#   X  home sensor trips at +28.05; CW side to -275 (owner: 270 CW is OK for the cables).
 #   Y  home (CW) sensor at -44.57; upper from the URDF (125), minus a margin.
 #   Z  home sensor at -85.34, second sensor 125.7 deg away at +40.4.
 #   A  passes through its sensor (+92); limited for the cables through the forearm.
-#   tilt  Dir sensor at -45.8, En at about +31.7 (77.5 deg apart).
+#   tilt  Dir sensor at -45.8 scale deg (-106 real), En at about +31.7 scale (+74 real).
 #   roll  no stop at all (sensor once per turn); limited for the gripper's cable.
 SOFT_LIMITS = {
-    "x": (-170.0, 25.0),
+    "x": (-275.0, 25.0),   # owner OK to 270 CW for the cables (2026-12-21)
     "y": (-42.0, 120.0),
     "z": (-82.0, 37.0),
     "a": (-90.0, 90.0),
-    "tilt": (-43.0, 29.0),
+    "tilt": (-100.0, 68.0),   # real wrist degrees (scale x 2.324), a few deg inside the sensors
     "roll": (-170.0, 170.0),
 }
 FLOOR_MARGIN = 0.030     # m above the base's underside
@@ -115,7 +121,7 @@ def cpd(m):
 def raw_to_q(raw):
     """raw: {x..c: counts} -> {x,y,z,a,tilt,roll: URDF joint degrees}."""
     q = {m: SIGN[m] * raw[m] / cpd(m) for m in ("x", "y", "z", "a")}
-    q["tilt"] = SIGN["tilt"] * (raw["b"] - raw["c"]) / 2 / cpd("b")
+    q["tilt"] = SIGN["tilt"] * (raw["b"] - raw["c"]) / 2 / cpd("b") * TILT_PER_SCALE_DEG + TILT_OFFSET_DEG
     q["roll"] = SIGN["roll"] * (raw["b"] + raw["c"]) / 2 / cpd("b") * ROLL_PER_SCALE_DEG
     return q
 

@@ -17,9 +17,9 @@ Wrist: B and C drive a differential. From the 2026-12-21 paired runs:
     tilt (both motors the same way) moves B and C raw counts in opposite signs,
     roll (motors opposite ways) moves them in the same sign,
 so  tilt_counts = (B - C) / 2  and  roll_counts = (B + C) / 2,
-both on the 67.82 scale (3086.6 counts per degree). Tilt is taken as 1:1 on that
-scale; roll is 360 / 154.9 = 2.324 real degrees per scale degree (one gripper turn
-is 154.9 scale degrees).
+both on the 67.82 scale (3086.6 counts per degree). Both are 360 / 154.9 = 2.324
+real degrees per scale degree (one gripper turn is 154.9 scale degrees; tilt was
+found to share the ratio on 2026-12-21). The mapping is arm_safety.raw_to_q.
 
 SIGN was checked joint by joint on 2026-12-21 by moving each a few degrees
 and watching RViz, then fix it with --flip (and update SIGN).

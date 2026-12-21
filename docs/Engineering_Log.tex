@@ -3234,6 +3234,63 @@ can't be checked by distance.
     \item C's CW catch; the wrist tilt zero (``good enough for now''); Y's CCW sensor slip.
 \end{itemize}
 
+
+\section{2026-12-21 (after power-up) --- Tip to x, y, z; the wrist tilt is 2.324:1}
+
+\subsection{Restart}
+The supply came back on with the arm still in the zero pose, except the wrist roll, which had
+been parked 5\textdegree{} off its sensor. I rolled the wrist back onto the roll sensor
+(C ccw + B cw, \texttt{--unhomed}); it tripped 4.6\textdegree{} in. B and C were zeroed there
+and parked 5\textdegree{} off again. The owner compared the arm with the RViz mirror, and the
+positions were then accepted as trusted.
+
+\subsection{First Cartesian move}
+Target: the tip at $(0, 15, 1)$\,in. Two problems:
+\begin{itemize}
+    \item $+y$ needs X at $+90$\textdegree, past X's sensor at $+28$\textdegree. The owner
+    approved going round the other way, so X's soft limit is now $-275$\textdegree.
+    \item At 1\,in the gripper body would be 15\,mm from the table, inside the 30\,mm margin.
+    The owner chose 2\,in.
+\end{itemize}
+Run in this order: X 270\textdegree{} CW, wrist tilt, Z, A, then Y 64.3\textdegree{} forward last.
+Every move arrived within 0.05\textdegree. Y, Z, A and the wrist hold with their coils on.
+
+\subsection{\texttt{goto\_xyz.py}}
+New. \texttt{goto\_xyz.py X Y Z [--units in|mm|m] [--down] [--dry-run] [--yes]}. It:
+\begin{itemize}
+    \item solves inverse kinematics on the URDF for the jaw tip;
+    \item with \texttt{--down}, requires the roll axis to point straight down (within 2\textdegree);
+    \item picks the solution needing the least joint travel;
+    \item tries a few move orders until every move passes \texttt{arm\_safety}'s path check;
+    \item runs each move through the guarded scripts.
+\end{itemize}
+Solving takes about 20\,s. Used to lift the tip 2\,in to $(0, 15, 4)$\,in, then to point it down.
+
+\subsection{Wrist tilt ratio and zero}
+The first \texttt{--down} pose came out about 45\textdegree{} over-tilted, pointing back toward
+the base. Tilt had been taken as 1:1 on the 67.82 scale, but it shares the roll's ratio,
+\textbf{2.324 real degrees per scale degree} (a 1:1 bevel differential). That put the error at
+41.8\textdegree. So the tilt sensors are really about 180\textdegree{} apart (Dir at
+$-106$\textdegree, En at $+74$\textdegree), and the tilt soft limits are now
+$-100\ldots{+68}$\textdegree. After that fix the gripper was 5\textdegree{} off. I first applied
+the offset with the wrong sign (``the other way''). With \texttt{TILT\_OFFSET\_DEG} $= +5$ the
+owner confirmed the gripper vertical. Both values live in \texttt{arm\_safety.py}, which the
+mirror and \texttt{goto\_xyz.py} share.
+
+\subsection{C strains and hunts while holding}
+After a tilt that drove C CW and ended 0.07\textdegree{} short, C kept straining with its coils
+on: position error $-631$, creeping CW. \texttt{0xF7} did not clear it; coils off then on did.
+Then it hunted back and forth. With its coils off it sat still, and the wrist held (gripper down,
+B holding). Most likely the CW catch fighting the closed loop. C also once read 55 for an
+instant while its coils were off. No driver setting was changed.
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Measure the real tip against the model at a few points. AprilTags later for closed-loop accuracy.
+    \item Release C's coils after wrist moves, or find the catch.
+    \item URDF pull request to \texttt{ros2\_arctos} (needs a fork on the owner's GitHub).
+\end{itemize}
+
 \newpage
 \appendix
 \section*{Appendices --- standing reference}
