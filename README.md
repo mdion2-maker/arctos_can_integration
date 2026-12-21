@@ -23,17 +23,21 @@ upstream `ros2_arctos` repository — everything here is built on top of it.
 | **X** | 57D | 13.5:1 | one, on `IN_2` | ✅ 0.04° | **Never send `GoHome`** — `IN_1` is empty, so it would never stop |
 | **Y** | 57D | 150:1 | two | ✅ 0.00° | Gears slip above speed 25; 158.24° envelope |
 | **Z** | 42D | 150:1 | two, remapped | ✅ 0.007° | 124.4° ± 0.3 envelope; first homed 2026-12-04 (`IN_1` clockwise) |
-| **A** | 42D | 48:1 | two, remapped | ✅ 0.002° | Never homed: no endstop in 118° clockwise on 2026-12-04; magnet too far from sensor, being moved |
-| **B** | 42D | 67.82:1 | two, remapped | ✅ 0.004° | Belt tightened 2026-12-04: still accurate, slightly rougher; CW limit roughly +22.8° from that session's start (not measured) |
-| **C** | 42D | 67.82:1 | one dual-output, remapped | ❌ binds | Rebuilt 2026-12-04 with new gears; gearbox was clean belt-off over 360°. Belt on: one-way CW stop downstream. Late 12-04, belt off: new CW catch once per motor rev, upstream of the belt (pulley/debris suspected) |
+| **A** | 42D | 48:1 | **one**, S pole on `Dir`, remapped | ✅ 0.002° | 2026-12-21: bad sensor connection fixed; S-pole edge clean and repeatable (≈0.2–0.3° hysteresis). Not homed yet |
+| **B** | 42D | 67.82:1 | **both wrist sensors**: `En` and `Dir`, remapped | ✅ 0.004° | Both wrist endstops report here, whichever motor drives the wrist (C has none). Belt-on with C: stick-slip when B moves alone |
+| **C** | 42D | 67.82:1 | none (wrist sensors are on B) | ⚠️ | Belt on. Intermittent hard CW catches (some 1 motor rev apart); ran clean after a power cycle. Dir-sensor edge drifts 0.7–0.9° per approach cycle in C's counts: belt/pulley slip suspected |
 | **Gripper** | Arduino + MCP2515 | — | n/a | ✅ | CAN ID `0x07`, band 100–118° |
 
 Motion figures are round-trip return error over a 30° cycle under real load.
 All six direction mappings are confirmed; all four 42Ds have limit port remap enabled.
 
-**Next up:** find C's once-per-rev catch at the motor pulley, then refit its belt; settle the Y/Z
-direction flag and flip A's (ROS config); fix the ROS driver's hard-coded speed and wrist mixing;
-home A once its magnet is moved. See the 2026-12-04 (late) log entry.
+**Next up:** mark C's belt and pulleys and repeat the wrist Dir-sensor cycles to confirm slip; find
+the En edge by driving the wrist; measure roll per paired motor degree, then a 360° roll; home A on
+its S-pole edge; settle the Y/Z direction flag and flip A's (ROS config); fix the ROS driver's
+hard-coded speed and wrist mixing. See the 2026-12-21 log entry.
+
+**For any wrist move, watch B's IO byte**, even when only C is moving: both wrist endstops are wired
+to B's driver.
 
 ---
 
@@ -225,6 +229,8 @@ All in `ros2_package/arctos_can_control/arctos_can_control/`.
 | `joint_endstop_dwell.py` | Timestamps each edge; says whether a trigger is solid or chattering. |
 | `joint_io_diff.py` | Sweeps every read-only register with a magnet off then on — for when an endstop appears nowhere. |
 | `joint_magnet_probe.py` | Whether an external magnet disturbs the encoder. |
+| `joint_endstop_sweep.py` | Slow move that stops the instant either sensor triggers (refuses to start on one); `--backoff` to leave a sensor; `--io-of 0x05` for the wrist. |
+| `joint_io_watch.py` | Read-only IO watch that also reports when the driver drops off the bus. |
 
 **Diagnostics and history**
 

@@ -2804,6 +2804,167 @@ in C.
     \item Home A after its magnet is moved; home X/Y/Z again after the power cycle.
 \end{itemize}
 
+\section{2026-12-21 --- Endstop magnets on A, B and C; both wrist sensors are on B}
+\label{sec:session-2026-12-21}
+The owner had refitted the endstop magnets on A, B and C and asked for each to be tested.
+Both wrist belts (B and C) were on. Logs are in \texttt{docs/data/2026-12-21\_endstops/}.
+The supply was switched off and on many times during the session (the owner's usual
+stop), so every encoder count below is relative to the power-up it was taken in.
+
+\begin{caution}{Both wrist endstops are wired to B's driver}
+The wrist has two sensors (one at each end of the wrist's travel), and \textbf{both
+report on B's driver (0x05)}: one on \texttt{En} (bit 0, \texttt{0x02}), one on
+\texttt{Dir} (bit 1, \texttt{0x01}), active low, idle \texttt{0x03}. Because the wrist is a
+differential, a move of C alone can carry the wrist onto a sensor, and the trigger shows on
+\textbf{B}, not on C. For any wrist move, whichever motor turns, watch B's IO byte
+(\texttt{joint\_endstop\_sweep.py --io-of 0x05}). A long stretch of this session was lost
+watching C's IO byte while C drove the wrist onto a sensor wired to B.
+\end{caution}
+
+\subsection{Read-back}
+A, B and C answered, IO \texttt{0x03} at rest. Settings via \texttt{0x00} followed by the setting code: all
+three \texttt{SR\_vFOC} (\texttt{82 05}), remap on (\texttt{9E 01}), 16 microsteps, hold
+\texttt{9B 04}. Current 1600\,mA on A and B, 1200\,mA on C. \texttt{0x85} reads
+\texttt{00} on B and \texttt{01} on C; it was not changed and turned out to be irrelevant.
+(The reply's first byte is the setting's code, not \texttt{0x00}; match on that.)
+
+\subsection{Joint A: one sensor, S pole on Dir}
+\begin{itemize}
+    \item 90\textdegree{} CCW at speed 10 (\texttt{a\_ccw90\_s10}): IO \texttt{0x03} on all
+    19,278 samples (268\,Hz, one per $\approx$0.005\textdegree{}). With the magnet held on
+    the sensor: \texttt{0x03} on 3,986 polls. The sensor's LED was dark.
+    \item The owner found a bad connection: plugging and unplugging made it flicker. After
+    that the sensor's power LED was on, but neither pole LED lit with the mounted magnet,
+    and 15\textdegree{} CW and back twice showed no edge.
+    \item After the owner's next adjustment the sensor read the S pole: IO \texttt{0x01}
+    (\textbf{bit 1, Dir}). From there, 15\textdegree{} CW and back at speed 10
+    (\texttt{a\_*\_c}): release at $+1.687$ to $+1.799$\textdegree{} (raw 3,685--3,931)
+    with three flickers over 0.11\textdegree{}; re-trigger coming back at raw 3,246
+    ($+1.49$\textdegree{}), one clean edge; return to raw $-5$. A later back-off released
+    at raw 3,693 with one clean edge. Hysteresis $\approx$0.2--0.3\textdegree{}.
+    \item \textbf{A has one sensor}, not two as the README said. The N pole never showed.
+\end{itemize}
+
+\subsection{Joint B alone}
+\begin{itemize}
+    \item 15\textdegree{} CW and back at speed 10 with C's belt on: no edge.
+    \textbf{13 stops below 5\% of cruise} (57--154\,ms, real stick-slip at 6\,ms
+    sampling: e.g.\ held, then a 528-count jump in 25\,ms) and a 123-count (0.04\textdegree{})
+    return error. On 12-04, with C's belt off, B had none. Driving B alone now also drags
+    C's side of the differential.
+    \item CCW search: 50.5\textdegree{} (stopped by the owner), then 5\textdegree{} steps at
+    speed 5, no edge. During one step B went silent for 17\,s: a supply cut.
+    \item After that power-up B read \texttt{0x02} (En). 10\textdegree{} CW: released at
+    raw 21,686. Back CCW: \textbf{triggered at raw 12,696}, one clean edge, stopped 76
+    counts past. Back-off released at raw 22,940 (the release moved 0.4\textdegree{} between
+    passes). Hysteresis $\approx$2.9\textdegree{}.
+    \item 90\textdegree{} CW at speed 10 from there: no edge.
+\end{itemize}
+
+\subsection{Joint C alone, before the wiring was understood}
+\begin{itemize}
+    \item The first CCW move was the wrong way for the owner; stopped at 15.8\textdegree{}.
+    \item CW at speed 5 with a 0.7\,s stall stop: a hard stall at raw $-2{,}302$ after two
+    short holds (springback 155 counts with coils off). The next push ran 5.3\textdegree{}
+    and stalled at raw $-18{,}523$, \textbf{0.99 motor rev} later (12-04: 1.0015). The next
+    push did not move (5 counts). The one after ran about 37\textdegree{} clean until the
+    owner stopped it. A later stall was 7.79 motor rev on, so not every catch is at one
+    motor angle. The owner ruled out the set screw and noted the motor ran well belt-off.
+    \item After a power cycle C ran 10\textdegree{} CW in steps, 20\textdegree{} CCW and
+    20\textdegree{} CW with \textbf{no hard catch}. At speed 5 the 5\% rule flags 160--190
+    stops per 20\textdegree{} leg, every $\approx$0.3\,s, which matches the time-locked
+    ripple seen on 12-04 and is probably not mechanical.
+    \item The owner saw the wrist reach a sensor, but C's IO never changed. C's sensor was
+    rewired and then replaced; the replacement's LED lit under a magnet and C still read
+    \texttt{0x03}. Then the owner found both sensors wired to B (caution above).
+\end{itemize}
+
+\subsection{Both wrist sensors confirmed on B}
+\texttt{joint\_io\_watch.py} on B, magnet by hand: one sensor gave \texttt{0x01} (Dir)
+twice (0.2\,s and 1.5\,s), the other \texttt{0x02} (En) twice (0.9\,s and 1.5\,s). Every
+edge was clean.
+
+\subsection{C driving the wrist onto the Dir sensor}
+With \texttt{--io-of 0x05}: after short steps, \textbf{B's Dir triggered at C raw
+$-84{,}545$} and C stopped 80 counts later. Backing off, it released at C raw
+$-74{,}541$: 3.2\textdegree{} of hysteresis.
+
+After the next power-up the edge came at C raw $-14{,}341$, but backing off did not clear
+it for about 32\textdegree{} (cleared at raw 85,654). Three approach/back-off cycles from
+there:
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+\textbf{Cycle} & \textbf{Trigger (C raw)} & \textbf{Clear (C raw)} \\ \midrule
+before & --- & 85,654 \\
+1 & 82,029 & 87,906 \\
+2 & 84,795 & 90,233 \\
+3 & 86,902 & 91,627 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Both edges \textbf{walk the same way by 0.7--0.9\textdegree{} per cycle}. Backlash
+would give a fixed offset, so C's encoder and the wrist are slipping apart a little each
+cycle: belt teeth skipping, or a pulley slipping. That probably also explains the
+apparent 32\textdegree{} zone. Not yet confirmed. The check is to put marks across the belt
+and both pulleys and repeat the cycles.
+
+Then C went 60\textdegree{} away from the sensor (11.4\textdegree{} at speed 5,
+48.6\textdegree{} at speed 15, no stall): no En edge in that range.
+
+\subsection{First roll}
+\texttt{joint\_pair\_move.py c cw 90 b ccw 90 --speed 10}: C $-90.05$\textdegree{}, B
+$-90.01$\textdegree{}, within 0.2\textdegree{} of each other throughout, 101\,s, no
+sensor on B or C. The owner stopped further roll. How far the gripper actually rolled
+(needed to size a 360\textdegree{} roll) is not recorded. Before this move the owner said
+a sensor is connected to C for this test, which conflicts with the finding that both wrist
+sensors are on B. That still needs clearing up.
+
+\subsection{Tools added}
+\begin{itemize}
+    \item \texttt{joint\_endstop\_sweep.py}: one joint, IO polled every loop (about
+    250\,Hz), \texttt{--io-of} for the wrist. The default mode refuses to start on a
+    triggered sensor and stops when either sensor triggers (the owner's rule).
+    \texttt{--backoff} starts only on a triggered sensor and stops when both inputs clear.
+    It also stops on a stall, a timeout, the joint going silent for over 1\,s, or a watched
+    joint moving.
+    \item \texttt{joint\_io\_watch.py}: read-only IO watch that prints \texttt{NO REPLY}
+    when the driver drops off, so a hand test with the supply off is not mistaken for a
+    dead sensor.
+\end{itemize}
+
+\subsection{Incidents and corrections}
+\begin{itemize}
+    \item \textbf{Watched the wrong driver.} C's IO was watched for a sensor wired to B,
+    and a wiring/\texttt{0x85} hunt on C followed.
+    \item \textbf{Hand tests during supply cuts.} Twice the watcher showed \texttt{NO
+    REPLY} partway through. Once I told the owner C was answering before the dropout line
+    had appeared.
+    \item \textbf{A false IO reading:} my own 0x34 query, looped back by socketcan,
+    appeared in the watcher as \texttt{IO 0x3A}.
+    \item \textbf{Script bugs found during the session:} it skipped every check while the
+    joint was silent; the final line printed the moving joint's IO, not the watched one
+    (stops were correct, only the summary was wrong); one repeat loop aborted because it
+    grepped for the wrong stop message. An approach started while already on the sensor
+    had no edge to catch and ran about 5.6\textdegree{} until the owner stopped it, which
+    is what led to the refuse-to-start rule.
+    \item \textbf{Direction guesses on C were wrong twice} (``wrong way'', ``no''). Ask
+    ``same way or reverse'' when it is not explicit.
+\end{itemize}
+
+\subsection{Next steps}
+\begin{itemize}
+    \item Mark the belt and pulleys on C and repeat the three Dir cycles to confirm
+    or rule out slip.
+    \item Find the En edge by driving the wrist, and record each sensor's position in both
+    motors' counts.
+    \item Find out how far the gripper rolled per 90\textdegree{} of paired motor travel,
+    then do the 360\textdegree{} roll. Clear up whether anything is wired to C.
+    \item A: home on the S-pole edge (one sensor).
+\end{itemize}
+
 \newpage
 \appendix
 \section*{Appendices --- standing reference}
