@@ -296,6 +296,7 @@ the shared 5 V rail the ATmega and MCP2515 both run from.
 
 | Path | Contents |
 |---|---|
+| `ros2_arctos_changes/` | The base-frame change to `ros2_arctos`'s URDF (+x toward X's motor): the changed files and a patch. The `ros2_arctos` submodule is still the unmodified upstream. |
 | `gui/` | Tkinter control panel: bind the adapter to `can0`, enable/disable a motor, tear the interface down. Install with `bash gui/install_desktop_entry.sh`. |
 | `firmware/*.bin` | CANable adapter images (slcan and candlelight/gs_usb). |
 | `legacy/` | An early standalone script, superseded. Kept for history. |

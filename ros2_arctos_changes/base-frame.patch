@@ -1,0 +1,253 @@
+From e0b8b6a75a08131079c2aefa37c1cd13b6458650 Mon Sep 17 00:00:00 2001
+From: maggied <maggied@host.myguest.virtualbox.org>
+Date: Mon, 21 Dec 2026 15:17:33 -0500
+Subject: [PATCH] Base frame: +x toward X's motor, arm faces +x at X = 0
+
+The base mesh is modelled with X's motor pod on +y, and at X = 0 the arm
+reached along -y, away from it. The real X zero was set with the arm
+pointing toward the motor, so the model and hardware disagreed by 180 deg.
+
+- base_link: mesh turned -90 deg about z so the motor pod sits on +x;
+  centre of mass and inertia rotated to match (ixx/iyy swapped).
+- X_joint: +90 deg yaw on its origin, so at X = 0 the arm faces +x.
+- Same change in the base_xyz variant.
+- rviz/arctos_frame.rviz: see-through robot with a large base_link axis
+  triad, for checking the frame.
+
+Checked with xacro + check_urdf; at all joints 0 the gripper sits at
+(0.333, 0.002, 0.568) m and the motor pod at (0.207, 0, 0.07) m.
+SRDF virtual joints are identity world->base_link, so unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arctos_description/rviz/arctos_frame.rviz     | 143 ++++++++++++++++++
+ arctos_description/urdf/arctos.xacro          |  13 +-
+ arctos_description/urdf/base_xyz/arctos.xacro |  13 +-
+ 3 files changed, 161 insertions(+), 8 deletions(-)
+ create mode 100644 arctos_description/rviz/arctos_frame.rviz
+
+diff --git a/arctos_description/rviz/arctos_frame.rviz b/arctos_description/rviz/arctos_frame.rviz
+new file mode 100644
+index 0000000..d13f825
+--- /dev/null
++++ b/arctos_description/rviz/arctos_frame.rviz
+@@ -0,0 +1,143 @@
++Panels:
++  - Class: rviz_common/Displays
++    Help Height: 78
++    Name: Displays
++    Property Tree Widget:
++      Expanded:
++        - /Global Options1
++        - /Status1
++        - /RobotModel1
++        - /TF1
++      Splitter Ratio: 0.5
++    Tree Height: 719
++  - Class: rviz_common/Selection
++    Name: Selection
++  - Class: rviz_common/Tool Properties
++    Expanded:
++      - /2D Goal Pose1
++      - /Publish Point1
++    Name: Tool Properties
++    Splitter Ratio: 0.5886790156364441
++  - Class: rviz_common/Views
++    Expanded:
++      - /Current View1
++    Name: Views
++    Splitter Ratio: 0.5
++Visualization Manager:
++  Class: ""
++  Displays:
++    - Alpha: 0.5
++      Cell Size: 1
++      Class: rviz_default_plugins/Grid
++      Color: 160; 160; 164
++      Enabled: true
++      Line Style:
++        Line Width: 0.029999999329447746
++        Value: Lines
++      Name: Grid
++      Normal Cell Count: 0
++      Offset:
++        X: 0
++        Y: 0
++        Z: 0
++      Plane: XY
++      Plane Cell Count: 10
++      Reference Frame: <Fixed Frame>
++      Value: true
++    - Alpha: 0.35
++      Class: rviz_default_plugins/RobotModel
++      Collision Enabled: false
++      Description File: ""
++      Description Source: Topic
++      Description Topic:
++        Depth: 5
++        Durability Policy: Volatile
++        History Policy: Keep Last
++        Reliability Policy: Reliable
++        Value: /robot_description
++      Enabled: true
++      Links:
++        All Links Enabled: true
++        Expand Joint Details: false
++        Expand Link Details: false
++        Expand Tree: false
++        Link Tree Style: Links in Alphabetic Order
++      Name: RobotModel
++      TF Prefix: ""
++      Update Interval: 0
++      Value: true
++      Visual Enabled: true
++    - Alpha: 1
++      Class: rviz_default_plugins/Axes
++      Enabled: true
++      Length: 0.35
++      Name: base_link axes (red +x, green +y, blue +z)
++      Radius: 0.012
++      Reference Frame: base_link
++      Value: true
++    - Class: rviz_default_plugins/TF
++      Enabled: true
++      Frame Timeout: 15
++      Frames:
++        All Enabled: true
++      Marker Scale: 0.3
++      Name: TF
++      Show Arrows: false
++      Show Axes: false
++      Show Names: true
++      Tree:
++        {}
++      Update Interval: 0
++      Value: true
++  Enabled: true
++  Global Options:
++    Background Color: 48; 48; 48
++    Fixed Frame: world
++    Frame Rate: 30
++  Name: root
++  Tools:
++    - Class: rviz_default_plugins/Interact
++      Hide Inactive Objects: true
++    - Class: rviz_default_plugins/MoveCamera
++    - Class: rviz_default_plugins/Select
++    - Class: rviz_default_plugins/FocusCamera
++    - Class: rviz_default_plugins/Measure
++      Line color: 128; 128; 0
++    - Class: rviz_default_plugins/SetInitialPose
++      Topic:
++        Depth: 5
++        Durability Policy: Volatile
++        History Policy: Keep Last
++        Reliability Policy: Reliable
++        Value: /initialpose
++    - Class: rviz_default_plugins/PublishPoint
++      Single click: true
++      Topic:
++        Depth: 5
++        Durability Policy: Volatile
++        History Policy: Keep Last
++        Reliability Policy: Reliable
++        Value: /clicked_point
++  Views:
++    Current:
++      Class: rviz_default_plugins/Orbit
++      Distance: 2.0
++      Enable Stereo Rendering:
++        Stereo Eye Separation: 0.05999999865889549
++        Stereo Focal Distance: 1
++        Swap Stereo Eyes: false
++        Value: false
++      Focal Point:
++        X: 0
++        Y: 0
++        Z: 0
++      Focal Shape Fixed Size: true
++      Focal Shape Size: 0.05000000074505806
++      Invert Z Axis: false
++      Name: Current View
++      Near Clip Distance: 0.009999999776482582
++      Pitch: 0.785398
++      Target Frame: <Fixed Frame>
++      Value: Orbit (rviz)
++      Yaw: 0.785398
++    Saved: ~
+\ No newline at end of file
+diff --git a/arctos_description/urdf/arctos.xacro b/arctos_description/urdf/arctos.xacro
+index 0d2c084..23f94da 100644
+--- a/arctos_description/urdf/arctos.xacro
++++ b/arctos_description/urdf/arctos.xacro
+@@ -13,14 +13,19 @@
+   </joint>
+   
+   <!-- Define all links -->
++  <!-- Base frame (owner's convention, 2026-12-21): +x points from the base axis toward
++       X's motor, z up. The base mesh is modelled with that motor on +y, so it is turned
++       -90 deg about z here (inertia moved to match). X_joint carries a +90 deg yaw so
++       that at X = 0 the arm reaches along +x, toward X's motor, which is where the real
++       X zero was set. -->
+   <xacro:arctos_link
+     name="base_link"
+-    origin_xyz="0 0 0" origin_rpy="0 0 0"
++    origin_xyz="0 0 0" origin_rpy="0 0 ${-pi/2}"
+     material_name="white"
+-    inertia_origin_xyz="0.0009375030874740357 0.047087016508753216 0.06663230338123677"
++    inertia_origin_xyz="0.047087016508753216 -0.0009375030874740357 0.06663230338123677"
+     inertia_origin_rpy="0 0 0"
+     mass="2.3"
+-    ixx="0.0143" iyy="0.0055" izz="0.015" ixy="0.0" iyz="0.0" ixz="0.0"
++    ixx="0.0055" iyy="0.0143" izz="0.015" ixy="0.0" iyz="0.0" ixz="0.0"
+   />
+ 
+   <xacro:arctos_link
+@@ -84,7 +89,7 @@
+   <xacro:arctos_joint
+     name="X_joint" type="revolute"
+     parent="base_link" child="Link_1_1"
+-    origin_xyz="0.0 0.0 0.1126" origin_rpy="0 0 0"
++    origin_xyz="0.0 0.0 0.1126" origin_rpy="0 0 ${pi/2}"
+     axis_xyz="0.0 0.0 1.0"
+     limit_u="${pi}" limit_l="${-pi}" limit_e="24.3" limit_v="15.0"
+   />
+diff --git a/arctos_description/urdf/base_xyz/arctos.xacro b/arctos_description/urdf/base_xyz/arctos.xacro
+index e94f9e7..af52db8 100644
+--- a/arctos_description/urdf/base_xyz/arctos.xacro
++++ b/arctos_description/urdf/base_xyz/arctos.xacro
+@@ -10,14 +10,19 @@
+       <child link="base_link"/>
+   </joint>
+ 
++  <!-- Base frame (owner's convention, 2026-12-21): +x points from the base axis toward
++       X's motor, z up. The base mesh is modelled with that motor on +y, so it is turned
++       -90 deg about z here (inertia moved to match). X_joint carries a +90 deg yaw so
++       that at X = 0 the arm reaches along +x, toward X's motor, which is where the real
++       X zero was set. -->
+   <xacro:arctos_link
+     name="base_link"
+-    origin_xyz="0 0 0" origin_rpy="0 0 0"
++    origin_xyz="0 0 0" origin_rpy="0 0 ${-pi/2}"
+     material_name="white"
+-    inertia_origin_xyz="0.0009375030874740357 0.047087016508753216 0.06663230338123677"
++    inertia_origin_xyz="0.047087016508753216 -0.0009375030874740357 0.06663230338123677"
+     inertia_origin_rpy="0 0 0"
+     mass="2.3"
+-    ixx="0.0143" iyy="0.0055" izz="0.015" ixy="0.0" iyz="0.0" ixz="0.0"
++    ixx="0.0055" iyy="0.0143" izz="0.015" ixy="0.0" iyz="0.0" ixz="0.0"
+   />
+ 
+   <xacro:arctos_link
+@@ -53,7 +58,7 @@
+   <xacro:arctos_joint
+     name="X_joint" type="revolute"
+     parent="base_link" child="Link_1_1"
+-    origin_xyz="0.0 0.0 0.1126" origin_rpy="0 0 0"
++    origin_xyz="0.0 0.0 0.1126" origin_rpy="0 0 ${pi/2}"
+     axis_xyz="0.0 0.0 1.0"
+     limit_u="${pi}" limit_l="${-pi}" limit_e="24.3" limit_v="1.4"
+   />
+-- 
+2.34.1
+
