@@ -82,6 +82,8 @@ class Abort(Exception):
 
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+ap.add_argument("--no-record", action="store_true",
+                help="do not record positions at the end (home_fast.py records once all are done)")
 ap.add_argument("--only", nargs="+", choices=["x", "y", "z", "a", "wrist"],
                 help="home only these (default: all, in order)")
 ap.add_argument("--yes", action="store_true", help="do not ask before each joint")
@@ -147,9 +149,9 @@ def io(i):
     return v & IDLE
 
 
-def stop_all():
+def stop_all(ids=None):
     for _ in range(2):
-        for i in ALL_IDS:
+        for i in (ALL_IDS if ids is None else ids):
             send(i, [0xF7])
         time.sleep(0.03)
 
@@ -237,7 +239,7 @@ def run(moves, stop_when=None, label=""):
                     ios[i] = v & IDLE
             r = stop_when(ios)
             if r:
-                stop_all()
+                stop_all(ids)            # only this move's motors (home_fast runs joints side by side)
                 time.sleep(0.2)
                 coils(ids, False)
                 return r, {i: pos(i) for i in ids}
@@ -278,8 +280,8 @@ def tripped(cid):
 
 
 # Expected trip raw, in the frame of the last homing's zeros (from the offsets above).
-NEAR_MARGIN_DEG = 8.0
-FAST = {"x": 30, "y": 25, "z": 30, "a": 30}
+NEAR_MARGIN_DEG = {"x": 8.0, "y": 4.0, "z": 4.0, "a": 8.0}   # Y, Z: 150:1, slow creeps
+FAST = {"x": 30, "y": 25, "z": 40, "a": 40}
 
 
 def premove(name, approach, expect):
@@ -288,12 +290,24 @@ def premove(name, approach, expect):
         return
     cid, gear, _ = info(name)
     sgn = 1 if approach == RAW_RISING[name] else -1
-    target = expect - sgn * deg_counts(gear, NEAR_MARGIN_DEG)
-    travel = (target - pos(cid)) * sgn
+    margin = NEAR_MARGIN_DEG[name]
+    target = expect - sgn * deg_counts(gear, margin)
+    p0 = pos(cid)
+    travel = (target - p0) * sgn
     if travel < deg_counts(gear, 1.0):
         return
-    print(f"  {name.upper()}: fast to {NEAR_MARGIN_DEG:.0f} deg short of the sensor", flush=True)
-    r, _ = single(name, approach, travel, FAST[name], tripped(cid), name.upper() + " fast")
+    print(f"  {name.upper()}: fast to {margin:.0f} deg short of the sensor (raw {p0} -> {target:.0f})", flush=True)
+    try:
+        r, _ = single(name, approach, travel, FAST[name], tripped(cid), name.upper() + " fast")
+    except Abort as e:
+        # Ending a little short of a fast move's end is fine: the creep follows.
+        # (Y, 2026-12-22: "stalled" 7 counts from the target.)
+        now = pos(cid)
+        if "stalled" not in str(e) or now is None or abs(now - target) > deg_counts(gear, 0.2):
+            raise
+        print(f"  {name.upper()}: fast move ended at raw {now}, {abs(now - target):.0f} counts from "
+              f"its target; carrying on", flush=True)
+        r = None
     if r:
         print(f"  {name.upper()}: sensor came early ({r}); the slow approach redoes it", flush=True)
 
@@ -465,7 +479,7 @@ def home_wrist():
 
     if args.near:
         print("  wrist: fast to 8 deg (scale) short of the tilt sensor", flush=True)
-        r, _ = pair("cw", "cw", TILT_DIR_SCALE_DEG - NEAR_MARGIN_DEG, 30, dir_or_wrong, "wrist fast")
+        r, _ = pair("cw", "cw", TILT_DIR_SCALE_DEG - 8.0, 30, dir_or_wrong, "wrist fast")
         if r:
             print(f"  wrist: sensor came early ({r}); backing off 10 deg", flush=True)
             pair("ccw", "ccw", 10, 15, None, "wrist back")
@@ -523,7 +537,9 @@ try:
         print(f"== {j.upper()}")
         STEPS[j]()
         homed.append(j)
-    if set(homed) == set(ORDER) or (homed and trusted_before):
+    if args.no_record:
+        print("Done (not recording: home_fast.py records when every joint is done).")
+    elif set(homed) == set(ORDER) or (homed and trusted_before):
         safety.record(safety.read_all(bus, _q), "home_all " + " ".join(homed))
         print("Done. Positions recorded as trusted; guarded moves are allowed. "
               "Zeros hold until the next power-off.")
