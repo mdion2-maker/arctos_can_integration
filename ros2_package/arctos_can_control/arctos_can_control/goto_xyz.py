@@ -76,11 +76,7 @@ def query(bus, i, op, timeout=0.25):
 class Tip:
     def __init__(self, m):
         self.m = m
-        z = {k: 0.0 for k in s.SOFT_LIMITS}
-        tfs = m.link_tfs(z)
-        g = m.body_points(tfs, "gripper")
-        p = g[np.argmax(g[:, 0])]
-        self.local = np.linalg.inv(tfs["Link_6_1"]) @ np.r_[p, 1.0]
+        self.local = m.tool_local      # the pen tip if a pen is set (arm_safety.PEN_LENGTH_M)
 
     def __call__(self, q):
         return (self.m.link_tfs(q)["Link_6_1"] @ self.local)[:3]
@@ -196,7 +192,12 @@ def main():
                     help="one joint at a time instead of all together")
     ap.add_argument("--down", action="store_true",
                     help="point the gripper straight down (within 2 deg), e.g. to grab from above")
+    ap.add_argument("--touch", action="store_true",
+                    help="let the pen tip reach the surface (for writing); otherwise it keeps "
+                         f"{s.PEN_MARGIN * 1000:.0f} mm clear")
     a = ap.parse_args()
+    if a.touch:
+        s.PEN_MARGIN = s.PEN_TOUCH_MARGIN
     target = np.array([a.x, a.y, a.z]) * UNITS[a.units]
 
     m = s.model()

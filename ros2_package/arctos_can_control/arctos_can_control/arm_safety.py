@@ -58,12 +58,15 @@ IDS = {"x": 0x01, "y": 0x02, "z": 0x03, "a": 0x04, "b": 0x05, "c": 0x06}
 ROLL_PER_SCALE_DEG = 360.0 / 154.9
 # Tilt shares the roll's ratio (a bevel differential with 1:1 bevels). Found 2026-12-21
 # when a "straight down" pose came out ~45 deg over-tilted with tilt taken as 1:1.
-TILT_PER_SCALE_DEG = 360.0 / 154.9
+TILT_PER_SCALE_DEG = 2.788
+# 2026-12-22: refit from two eye checks, level at the home pose and pen vertical at
+# a --down pose over the paper (it leaned 7 deg toward the base with 360/154.9 = 2.324,
+# the roll's ratio). Level stays at the same raw tilt (18/2.788 = 15/2.324).
 # The tilt zero was set by eye ("good enough for now"). A straight-down pose then leaned
 # 5 deg off; correcting with -5 made it worse (owner: "the other way"), so it is +5.
 # 2026-12-22: after a fresh home the owner judged level 15 deg down from the raw tilt
 # zero ("perfect, it is level now"), so +15 (was +5; wrist belts are loose, may have skipped).
-TILT_OFFSET_DEG = 15.0
+TILT_OFFSET_DEG = 18.0
 
 # URDF-joint signs, checked by eye against RViz on 2026-12-21 (joint_state_mirror.py).
 SIGN = {"x": 1, "y": -1, "z": 1, "a": 1, "tilt": -1, "roll": 1}
@@ -87,7 +90,18 @@ SOFT_LIMITS = {
     "tilt": (-100.0, 68.0),   # real wrist degrees (scale x 2.324), a few deg inside the sensors
     "roll": (-170.0, 170.0),
 }
-FLOOR_MARGIN = 0.030     # m above the base's underside
+FLOOR_MARGIN = 0.030     # m above the surface
+# The arm stands on a raised plate; the table (and the paper) is 1.75 in below the
+# base's underside (owner, 2026-12-22: "change the safety for z to -1.75"). The plate
+# itself is NOT modelled: links can be planned into its edges.
+SURFACE_BELOW_BASE_M = -1.75 * 0.0254
+# A pen held in the gripper (owner, 2026-12-22: sticks out 5 in past the fingers' tip,
+# along the gripper's pointing axis). 0 = no tool. The tool tip is what goto_xyz and
+# pick.py aim, and the pen is checked against the surface with its own margin.
+# PEN_MARGIN is lowered (goto_xyz --touch) only for moves meant to touch the paper.
+PEN_LENGTH_M = 4.69 * 0.0254   # touch-off 2026-12-22 (after the tilt refit): barely touching the paper (z -1.75) at x -17
+PEN_MARGIN = 0.010
+PEN_TOUCH_MARGIN = -0.003   # --touch: pen tip may press up to 3 mm into the surface
 SELF_MARGIN = 0.015      # m between non-adjacent parts
 SAMPLE_SPACING = 0.004   # m between surface samples
 QUERY_CAP = 0.050        # m; clearances beyond this are reported as ">= 50 mm"
@@ -255,7 +269,7 @@ class Model:
             self.corners[k] = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
         self.by_child = {j["child"]: j for j in self.joints}
         base = self.clouds["base_link"]
-        self.floor_z = float(base[:, 2].min())
+        self.floor_z = float(base[:, 2].min()) + SURFACE_BELOW_BASE_M
         self.adjacent = set()
         for j in self.joints:
             a, b = BODY_OF.get(j["parent"]), BODY_OF.get(j["child"])
@@ -269,6 +283,15 @@ class Model:
         z = self._clearances(self.link_tfs({k: 0.0 for k in SOFT_LIMITS}), self.pairs)
         self.excluded = [p for p in self.pairs if z[p] < SELF_MARGIN]
         self.pairs = [p for p in self.pairs if p not in self.excluded]
+        # The gripper's tip (its farthest point along +x at the zero pose) in Link_6's
+        # frame, and the tool tip PEN_LENGTH_M beyond it along the pointing axis (-y).
+        tfs0 = self.link_tfs({k: 0.0 for k in SOFT_LIMITS})
+        g = self.body_points(tfs0, "gripper")
+        self.grip_local = np.linalg.inv(tfs0["Link_6_1"]) @ np.r_[g[np.argmax(g[:, 0])], 1.0]
+        self.tool_local = self.grip_local + np.array([0.0, -PEN_LENGTH_M, 0.0, 0.0])
+        n = max(2, int(PEN_LENGTH_M / SAMPLE_SPACING) + 1)
+        self.pen_local = np.array([self.grip_local + (self.tool_local - self.grip_local) * i / (n - 1)
+                                   for i in range(n)])[:, :3] if PEN_LENGTH_M > 0 else None
 
     def link_tfs(self, q):
         """q in URDF joint degrees -> {link name: 4x4 transform in base_link}."""
@@ -366,6 +389,13 @@ class Model:
             clear[f"{body}-surface"] = zmin
             if zmin < FLOOR_MARGIN:
                 problems.append(("surface", body, zmin - FLOOR_MARGIN))
+        if self.pen_local is not None:
+            T = tfs["Link_6_1"]
+            pen = (T[:3, :3] @ self.pen_local.T).T + T[:3, 3]
+            zmin = float(pen[:, 2].min()) - self.floor_z
+            clear["pen-surface"] = zmin
+            if zmin < PEN_MARGIN:
+                problems.append(("surface", "pen", zmin - PEN_MARGIN))
         for (a, b), d in self._clearances(tfs, self.pairs, cache).items():
             clear[f"{a}-{b}"] = d
             if d < SELF_MARGIN:
@@ -417,7 +447,8 @@ class Model:
                     lo, hi = SOFT_LIMITS[what]
                     msg = f"{what} would reach {q[what]:+.1f} deg, outside its soft limit [{lo:+.0f}, {hi:+.0f}]"
                 elif kind == "surface":
-                    msg = f"the {what} would come within {(sev + FLOOR_MARGIN) * 1000:.0f} mm of the surface (margin {FLOOR_MARGIN * 1000:.0f} mm)"
+                    mg = PEN_MARGIN if what == "pen" else FLOOR_MARGIN
+                    msg = f"the {what} would come within {(sev + mg) * 1000:.0f} mm of the surface (margin {mg * 1000:.0f} mm)"
                 else:
                     msg = f"{what} would come within {(sev + SELF_MARGIN) * 1000:.0f} mm of each other (margin {SELF_MARGIN * 1000:.0f} mm)"
                 raise Unsafe(f"{msg}, {100 * t:.0f}% of the way, at pose: {pose}")

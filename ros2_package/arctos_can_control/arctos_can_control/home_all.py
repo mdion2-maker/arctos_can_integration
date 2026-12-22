@@ -115,10 +115,14 @@ def query(i, op, timeout=0.05):
     end = time.time() + timeout
     while time.time() < end:
         r = bus.recv(max(0.0, end - time.time()))
+        # Only real replies: 8 bytes (position) or 3 (status). Another program's query
+        # to the same ID (e.g. the RViz mirror's 2-byte "31 32") is echoed to every
+        # socket on can0 and must not be read as an answer (X "stalled at raw 50").
         if r is not None and r.arbitration_id == i and r.data[0] == op:
             if len(r.data) == 8:
                 return int.from_bytes(r.data[1:7], "big", signed=True)
-            return r.data[1]
+            if len(r.data) == 3:
+                return r.data[1]
     return None
 
 

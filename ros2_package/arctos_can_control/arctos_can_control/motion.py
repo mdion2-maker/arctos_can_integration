@@ -40,6 +40,9 @@ HOLD = {"y", "z", "a", "b", "c"}
 # the tolerance also covers the acceleration ramp.
 BEHIND_DEG = {"x": 4.0, "y": 3.0, "z": 3.0, "a": 4.0, "b": 2.0, "c": 2.0}
 IDLE = 0b11
+# Long X swings run at this speed instead of being slowed to finish with the others.
+X_FAST_SPEED = 30
+X_FAST_MIN_DEG = 20.0
 
 
 class MoveError(Exception):
@@ -163,6 +166,22 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
     raw0, _ = s.guard_move(bus, query, deltas, allow_untrusted=allow_untrusted)
     trusted = not allow_untrusted
     speeds, t_exp = plan_speeds(deltas)
+    x_deg = abs(deltas.get("x", 0)) / s.cpd("x")
+    if x_deg >= X_FAST_MIN_DEG and speeds["x"] < X_FAST_SPEED:
+        # Slow X makes the arm sway (owner's video 2026-12-22: ~3 Hz at speed 7, clean
+        # at 30). On a long swing run X at X_FAST_SPEED and let it finish early, if
+        # that path (each motor at its own speed) is still safe.
+        fast = dict(speeds, x=X_FAST_SPEED)
+        try:
+            if trusted:
+                s.model().check_configs(timed_path(raw0, deltas, fast))
+            speeds = fast
+            t_exp = max(durations(deltas, speeds).values())
+            if verbose:
+                print(f"{label}X at speed {X_FAST_SPEED} (finishes early) to avoid slow-X sway", flush=True)
+        except s.Unsafe as e:
+            if verbose:
+                print(f"{label}X kept in step (fast X path not safe: {e})", flush=True)
     T = durations(deltas, speeds)
     if trusted:
         s.model().check_configs(timed_path(raw0, deltas, speeds))
