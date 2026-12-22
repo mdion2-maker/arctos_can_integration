@@ -40,6 +40,13 @@ HOLD = {"y", "z", "a", "b", "c"}
 # the tolerance also covers the acceleration ramp.
 BEHIND_DEG = {"x": 4.0, "y": 3.0, "z": 3.0, "a": 4.0, "b": 2.0, "c": 2.0}
 IDLE = 0b11
+# A motor counts as arrived within this many counts of its target: 0.03 joint deg,
+# at least 30. The high-ratio drivers (Y, Z 150:1) often settle 100-150 counts short,
+# and a short piece could then never "arrive" and was taken for a stall (2026-12-22).
+DONE_TOL = {m: max(30, int(0.03 * s.cpd(m))) for m in ("x", "y", "z", "a", "b", "c")}
+# Within this (0.1 joint deg) and still for 0.3 s also counts as arrived; a stall is
+# only a stop farther out than this.
+NEAR = {m: int(0.1 * s.cpd(m)) for m in ("x", "y", "z", "a", "b", "c")}
 # Long X swings run at this speed instead of being slowed to finish with the others.
 X_FAST_SPEED = 30
 X_FAST_MIN_DEG = 20.0
@@ -240,9 +247,16 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
                     continue
                 mm["seen"], mm["last"] = now, v
                 mm["hist"].append((now, v))
-                if abs(v - mm["p0"]) >= abs(mm["d"]) - 30:
+                if abs(v - mm["p0"]) >= abs(mm["d"]) - DONE_TOL[m]:
                     mm["done"] = True
                 h = mm["hist"]
+                # Settled close to the target: arrived (the driver stopped a little short).
+                if not mm["done"] and abs(mm["p0"] + mm["d"] - v) <= NEAR[m]:
+                    k2 = len(h) - 1
+                    while k2 > 0 and now - h[k2][0] < 0.3:
+                        k2 -= 1
+                    if now - h[k2][0] >= 0.3 and abs(v - h[k2][1]) < 10:
+                        mm["done"] = True
                 k = len(h) - 1
                 while k > 0 and now - h[k][0] < 2.0:
                     k -= 1
