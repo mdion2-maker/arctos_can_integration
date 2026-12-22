@@ -61,7 +61,9 @@ ROLL_PER_SCALE_DEG = 360.0 / 154.9
 TILT_PER_SCALE_DEG = 360.0 / 154.9
 # The tilt zero was set by eye ("good enough for now"). A straight-down pose then leaned
 # 5 deg off; correcting with -5 made it worse (owner: "the other way"), so it is +5.
-TILT_OFFSET_DEG = 5.0
+# 2026-12-22: after a fresh home the owner judged level 15 deg down from the raw tilt
+# zero ("perfect, it is level now"), so +15 (was +5; wrist belts are loose, may have skipped).
+TILT_OFFSET_DEG = 15.0
 
 # URDF-joint signs, checked by eye against RViz on 2026-12-21 (joint_state_mirror.py).
 SIGN = {"x": 1, "y": -1, "z": 1, "a": 1, "tilt": -1, "roll": 1}

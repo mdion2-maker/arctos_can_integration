@@ -46,6 +46,7 @@ import can
 from joint_move import JOINTS
 import arm_safety as safety
 
+DEBUG = True
 CPR = 16384          # encoder counts per motor turn
 USTEP_REV = 3200     # pulses per motor turn (16 microsteps)
 
@@ -63,7 +64,7 @@ USTEP_REV = 3200     # pulses per motor turn (16 microsteps)
 #    C trip + 141436, B trip - 141247 (45.8 deg).
 # Wrist roll: from there, C ccw + B cw at speed 10 until C's roll input trips;
 #    zero both B and C at the trip; park 5 deg off it (C cw + B ccw).
-X_OFF, Y_OFF, Z_OFF, A_OFF = 17236, 304250, 582571, 200974
+X_OFF, Y_OFF, Z_OFF, A_OFF = 17236, 304250, 582571, 199875  # A: set by eye 2026-12-22 (repeatable edge, 91.5 deg)
 TILT_C_OFF, TILT_B_OFF = 141436, -141247
 ROLL_PARK_DEG = 5.0
 LAG_LIMIT_DEG = 1.0
@@ -92,9 +93,9 @@ if args.dry_run:
         "x": "creep CCW (speed 5) to the sensor, back off CW until clear, CW to trip-17236 counts, zero",
         "y": "creep CW (speed 10) to IN_1, back off CCW until clear, CCW to trip-304250 counts, zero",
         "z": "creep CW (speed 10) to IN_1, back off CCW until clear, CCW to trip+582571 counts, zero",
-        "a": "creep CW (speed 10) to the sensor, carry on CW to trip-200974 counts, zero",
+        "a": "CCW to the sensor and through it, +3 deg, creep CW (speed 10) back to its edge, CW to trip-199875 counts, zero",
         "wrist": "tilt C cw+B cw (speed 15) to B's Dir, back to C+141436/B-141247, "
-                 "roll C ccw+B cw (speed 10) to C's sensor, zero B and C, park 5 deg off",
+                 "roll C ccw+B cw (speed 10) to C's sensor, zero B and C, park 5 deg off, tilt down to level",
     }
     for j in todo:
         print(f"  {j:5s}: {plan[j]}")
@@ -236,6 +237,10 @@ def run(moves, stop_when=None, label=""):
                 elif i not in ids and now - last_seen[i] > 2.0:
                     reason = f"0x{i:02X} stopped answering"
         if done:
+            if DEBUG:
+                print(f"  [debug] {label} move done: " + ", ".join(
+                    f"0x{i:02X} moved {abs(hist[i][-1][1] - p0[i])} of {m['counts']:.0f} counts, "
+                    f"last reads {[h[1] for h in hist[i][-4:]]}" for m in moves for i in [m['id']]), flush=True)
             time.sleep(0.4)
             coils(ids, False)
             return None, {i: pos(i) for i in ids}
@@ -279,7 +284,7 @@ def set_zero(ids):
                 break
         time.sleep(0.1)
         p = pos(i)
-        if not ok or abs(p) > 5:
+        if not ok or abs(p) > 50:  # coils are off; a joint can settle a few counts
             raise Abort(f"0x{i:02X}: SET_AXIS_ZERO not confirmed (ok={ok}, raw now {p})")
 
 
@@ -304,13 +309,23 @@ def home_simple(name, approach, back, off_sign, off, speed, move_speed, search_d
     """bit: the IO bit (after masking) that goes low on the home sensor."""
     cid, gear, _ = info(name)
     label = name.upper()
+    start = io(cid)
+    if start != IDLE and not (start & bit) and back is not None:
+        # Resting on its own home sensor: back off until clear, 5 deg more, then approach.
+        print(f"  {label}: starting on its home sensor (io=0x{start:02X}); backing off {back.upper()}")
+        r, _ = single(name, back, deg_counts(gear, 30), speed, cleared(cid), label)
+        if r is None:
+            raise Abort(f"{label}: sensor did not clear within 30 deg")
+        single(name, back, deg_counts(gear, 5), move_speed, None, label)
     if io(cid) != IDLE:
         raise Abort(f"{label}: starting on a sensor (io=0x{io(cid):02X}). Move it off by hand or "
                     f"with joint_move.py first -- which way is clear depends on which sensor it is")
     r, fin = single(name, approach, deg_counts(gear, search_deg), speed, tripped(cid), label)
     if r is None:
         raise Abort(f"{label}: no sensor within {search_deg} deg -- not zeroing")
-    got = io(cid)
+    # Judge the sensor by the reading that stopped the move: right at a sensor's edge
+    # a fresh read after stopping can flicker back to idle (seen on X, 2026-12-22).
+    got = int(r.split("io=0x")[1][:2], 16)
     if got & bit:
         raise Abort(f"{label}: a different sensor tripped (io=0x{got:02X}, expected bit 0x{bit:02X} low)"
                     f" -- not zeroing")
@@ -325,6 +340,35 @@ def home_simple(name, approach, back, off_sign, off, speed, move_speed, search_d
     print(f"  {label}: at raw {fin} (target {target}); zeroing")
     set_zero([cid])
     print(f"  {label}: homed")
+
+
+def home_a():
+    """A's zero is 92 deg CW past the sensor's CW-approach edge, so from anywhere near the
+    zero the sensor is CCW. Go CCW to it and through it (it is ~6.4 deg wide; A's driver
+    lets it pass), 3 deg more, then creep CW back onto the calibrated edge and on to the zero."""
+    cid, gear, _ = info("a")
+    if io(cid) == IDLE:
+        r, _ = single("a", "ccw", deg_counts(gear, 150), 10, tripped(cid), "A")
+        if r is None:
+            raise Abort("A: no sensor within 150 deg CCW -- not zeroing")
+        print(f"  A: sensor reached going CCW ({r})")
+    r, _ = single("a", "ccw", deg_counts(gear, 15), 10, cleared(cid), "A")
+    if r is None:
+        raise Abort("A: sensor did not clear within 15 deg CCW")
+    single("a", "ccw", deg_counts(gear, 3), 10, None, "A")
+    r, fin = single("a", "cw", deg_counts(gear, 15), 10, tripped(cid), "A")
+    if r is None:
+        raise Abort("A: sensor not found again within 15 deg CW -- not zeroing")
+    got = int(r.split("io=0x")[1][:2], 16)
+    if got & 0b10:
+        raise Abort(f"A: a different sensor tripped (io=0x{got:02X}) -- not zeroing")
+    trip = fin[cid]
+    print(f"  A: CW edge at raw {trip}")
+    target = trip - A_OFF
+    fin = goto_raw("a", target, 15, "A")
+    print(f"  A: at raw {fin} (target {target}); zeroing")
+    set_zero([cid])
+    print("  A: homed")
 
 
 def home_wrist():
@@ -365,14 +409,18 @@ def home_wrist():
     print(f"  wrist: roll sensor tripped at C {fin[c_id]}, B {fin[b_id]}; zeroing B and C")
     set_zero([b_id, c_id])
     pair("cw", "ccw", ROLL_PARK_DEG, 10, None, "wrist park")
-    print(f"  wrist: homed; parked {ROLL_PARK_DEG} deg off the roll sensor")
+    # The raw tilt zero is 15 deg above level (arm_safety.TILT_OFFSET_DEG, owner 2026-12-22);
+    # finish level: C cw + B cw is tilt down.
+    level = safety.TILT_OFFSET_DEG / safety.TILT_PER_SCALE_DEG
+    pair("cw", "cw", level, 10, None, "wrist level")
+    print(f"  wrist: homed; parked {ROLL_PARK_DEG} deg off the roll sensor, tilted level")
 
 
 STEPS = {
     "x": lambda: home_simple("x", "ccw", "cw", -1, X_OFF, 5, 5, 360, 0b10),
     "y": lambda: home_simple("y", "cw", "ccw", -1, Y_OFF, 10, 20, 170, 0b01),
     "z": lambda: home_simple("z", "cw", "ccw", +1, Z_OFF, 10, 20, 135, 0b01),
-    "a": lambda: home_simple("a", "cw", None, -1, A_OFF, 10, 15, 200, 0b10),
+    "a": home_a,
     "wrist": home_wrist,
 }
 
