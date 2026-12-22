@@ -226,6 +226,9 @@ def main():
           + f"   (model error {err * 1000:.1f} mm, gripper "
           + f"{tip.down_error_deg(qt):.1f} deg from straight down)")
 
+    if all(abs(v) < 20 for v in motion.deltas_for(q0, qt).values()):
+        print("already there: nothing to move.")
+        return
     together = None
     if not a.sequential:
         d_all = motion.deltas_for(q0, qt)
