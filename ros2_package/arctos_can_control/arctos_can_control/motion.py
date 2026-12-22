@@ -97,8 +97,66 @@ def timed_path(raw0, deltas, speeds, step_deg=1.0):
     return out
 
 
+# C's catch (a sticky spot it hits driving CW, 2026-11 onward): back C off and push
+# through on its own, then finish the move. Owner, 2026-12-22: "back C off whenever
+# there is a catch".
+C_BACKOFF_DEG = 1.0      # motor-scale degrees, opposite C's direction of travel
+C_CATCH_RETRIES = 3
+
+
+def _is_c_catch(why):
+    return why.startswith("C stalled") or why.startswith("C is ")
+
+
 def move_together(bus, deltas, allow_untrusted=False, verbose=True, label=""):
-    """deltas: {motor: signed raw counts}. Raises s.Unsafe before moving, MoveError on a stop."""
+    """deltas: {motor: signed raw counts}. Raises s.Unsafe before moving, MoveError on a stop.
+    If C catches, backs C off, brings C alone level with the rest of the move, and
+    finishes (up to C_CATCH_RETRIES catches in all)."""
+    deltas = {m: int(round(d)) for m, d in deltas.items() if abs(d) >= 20}
+    if not deltas:
+        return None
+    raw0 = s.read_all(bus, query)
+    start = dict(raw0)
+    target = {m: raw0[m] + d for m, d in deltas.items()}
+    t_start = time.time()
+    tries = 0
+
+    def remaining():
+        now = s.read_all(bus, query)
+        return {m: int(round(target[m] - now[m])) for m in target
+                if abs(target[m] - now[m]) >= 20}, now
+
+    step = "move"
+    while True:
+        try:
+            if step == "move":
+                d, _now = remaining()
+                if d:
+                    _move_once(bus, d, allow_untrusted, verbose, label)
+                return time.time() - t_start
+            # Recovery: back C off, then C alone to where the rest of the move has got to.
+            now = s.read_all(bus, query)
+            dc = target["c"] - start["c"]
+            others = [abs(now[m] - start[m]) / abs(target[m] - start[m])
+                      for m in target if m != "c" and target[m] != start[m]]
+            frac = min(1.0, max(others)) if others else 1.0
+            c_match = start["c"] + dc * frac
+            back = -int(round(C_BACKOFF_DEG * s.cpd("c"))) * (1 if dc > 0 else -1)
+            if verbose:
+                print(f"{label}C caught (catch {tries} of {C_CATCH_RETRIES} allowed): backing C off "
+                      f"{C_BACKOFF_DEG} deg, then C alone to the rest of the move", flush=True)
+            _move_once(bus, {"c": back}, allow_untrusted, verbose, label + "  C back: ")
+            now = s.read_all(bus, query)
+            _move_once(bus, {"c": c_match - now["c"]}, allow_untrusted, verbose, label + "  C through: ")
+            step = "move"
+        except MoveError as e:
+            if "c" not in target or not _is_c_catch(str(e)) or tries >= C_CATCH_RETRIES:
+                raise
+            tries += 1
+            step = "recover"
+
+
+def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
     deltas = {m: int(round(d)) for m, d in deltas.items() if abs(d) >= 20}
     if not deltas:
         return None

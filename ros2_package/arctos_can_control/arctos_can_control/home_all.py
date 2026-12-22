@@ -375,12 +375,47 @@ def home_wrist():
     b_id, b_gear, b_cw = info("b")
     c_id, c_gear, c_cw = info("c")
 
-    def pair(c_dir, b_dir, deg, speed, stop_when, label):
-        cnt = deg_counts(b_gear, deg)
+    def pair_once(c_dir, b_dir, cnt, speed, stop_when, label):
         return run([dict(id=c_id, gear=c_gear, dirbyte=c_cw if c_dir == "cw" else c_cw ^ 0x80,
                          speed=speed, counts=cnt),
                     dict(id=b_id, gear=b_gear, dirbyte=b_cw if b_dir == "cw" else b_cw ^ 0x80,
                          speed=speed, counts=cnt)], stop_when, label)
+
+    def pair(c_dir, b_dir, deg, speed, stop_when, label):
+        """A paired B/C move. If C catches (stalls, or lags B), back C off 1 deg, bring C
+        alone level with B, and carry on (owner, 2026-12-22), up to 3 times."""
+        cnt = deg_counts(b_gear, deg)
+        sc = -1 if c_dir == "cw" else 1          # C cw = raw falling; B cw = raw rising
+        sb = 1 if b_dir == "cw" else -1
+        c0, b0 = pos(c_id), pos(b_id)
+        tries = 0
+        while True:
+            pb = (pos(b_id) - b0) * sb
+            if cnt - pb < 50:
+                return None, {c_id: pos(c_id), b_id: pos(b_id)}
+            try:
+                return pair_once(c_dir, b_dir, cnt - pb, speed, stop_when, label)
+            except Abort as e:
+                msg = str(e)
+                pc, pb = (pos(c_id) - c0) * sc, (pos(b_id) - b0) * sb
+                caught = ("LAG" in msg or f"0x{c_id:02X} stalled" in msg) and pc < pb
+                if not caught or tries >= 3:
+                    raise
+                tries += 1
+            print(f"  {label}: C caught (catch {tries} of 3 allowed): backing C off 1 deg, "
+                  f"then C alone to B", flush=True)
+            single("c", "ccw" if c_dir == "cw" else "cw", deg_counts(c_gear, 1.0), speed, None,
+                   label + " C back")
+            pc = (pos(c_id) - c0) * sc
+            if pb - pc > 20:
+                try:
+                    r, fin = single("c", c_dir, pb - pc, speed, stop_when, label + " C through")
+                except Abort as e:
+                    if "stalled" not in str(e) or tries >= 3:
+                        raise
+                    continue          # the next paired try lags at once and recovers again
+                if r:
+                    return r, {c_id: fin[c_id], b_id: pos(b_id)}
 
     # B's io byte: Dir low -> 0x01 (bit 1 cleared), En low -> 0x02 (bit 0 cleared).
     dir_trip = lambda ios: "Dir" if (ios.get(b_id, IDLE) & 0b10) == 0 else None
