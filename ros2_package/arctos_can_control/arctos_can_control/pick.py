@@ -4,6 +4,7 @@
     python3 pick.py X Y Z                 # grasp height Z (inches, base frame)
     python3 pick.py X Y Z --stop-above    # only open and go to the point above it
     python3 pick.py X Y Z --from-above    # already above it: lower, grip, lift
+    python3 pick.py X Y Z --place         # holding it: down to Z, open, lift
 
 Every move is goto_xyz.py --down, so all joints move together and the tip goes
 (nearly) straight down and up. On 2026-12-21 the lift ran one joint at a time and
@@ -48,7 +49,7 @@ def goto(x, y, z, label):
         if any(k in line for k in ("moving together", "arrived", "STOPPED", "caught", "REFUSED",
                                    "done.", "***", "not safe", "No ")):
             print("   " + line.strip(), flush=True)
-    if p.returncode != 0 or "STOPPED" in out or "REFUSED" in out:
+    if p.returncode != 0:      # a C catch prints STOPPED, then recovers: go by the exit code
         sys.exit(f"STOPPED at '{label}'. Nothing after it was run.")
     return time.time() - t
 
@@ -62,8 +63,17 @@ def main():
     ap.add_argument("--lift", type=float, default=2.0, help="lift after gripping (in)")
     ap.add_argument("--stop-above", action="store_true")
     ap.add_argument("--from-above", action="store_true")
+    ap.add_argument("--place", action="store_true", help="put down at Z, open, lift")
     a = ap.parse_args()
     t0 = time.time()
+    if a.place:
+        goto(a.x, a.y, a.z + a.above, "above the spot")
+        goto(a.x, a.y, a.z, "down to the spot")
+        print("gripper open ->", gripper(OPEN), flush=True)
+        time.sleep(0.4)
+        goto(a.x, a.y, a.z + a.lift, f"lift {a.lift:.1f} in")
+        print(f"DONE in {time.time() - t0:.1f}s", flush=True)
+        return
     if not a.from_above:
         print("gripper open ->", gripper(OPEN), flush=True)
         goto(a.x, a.y, a.z + a.above, "above the object")
