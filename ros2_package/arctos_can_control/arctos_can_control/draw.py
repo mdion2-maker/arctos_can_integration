@@ -4,6 +4,7 @@
     python3 draw.py line X1 Y1 X2 Y2          # one straight stroke (inches, base frame)
     python3 draw.py poly X1 Y1 X2 Y2 X3 Y3 ...  # one continuous pen-down polyline
     python3 draw.py shape rect|star|circle|heart CX CY [--size 2]
+    python3 draw.py text "MERRY" X_BASE [--height 1] [--cy 0]   # stroke letters, reading +y
     python3 draw.py --dry-run ...
 
 The pen lifts to HOVER above the paper, travels to the start, comes down to PRESS
@@ -28,9 +29,36 @@ import motion
 
 IN = 0.0254
 PAPER_Z = s.SURFACE_BELOW_BASE_M / IN       # -1.75 in
-PRESS = 1 / 16                              # in, into the paper (owner: touch + 1/16)
+PRESS = 1 / 32                              # in, into the paper (1/16 too firm, 0 skipped)
 HOVER = 0.25                                # in, above the paper between strokes
 STEP = 5.0                                  # mm per piece along a stroke
+# Paper height: touch-offs on the taped-down cardboard, 2026-12-22 pm, pen 4.25 in,
+# 1/32-1/16 steps. The cardboard is not flat (dips near x -18.5, drops toward the base).
+PAPER_POINTS = [  # (x, y, z) in
+    (-20.0, 0.0, -1.4375),
+    (-18.5, -2.0, -1.5625), (-18.5, 0.0, -1.5625), (-18.5, 2.0, -1.53125),
+    (-16.5, -3.0, -1.5), (-16.5, 0.0, -1.5625), (-16.5, 3.0, -1.46875),
+    (-15.0, 0.0, -1.6875), (-14.3, 0.0, -1.7175),
+]
+
+
+def paper_z(x, y):
+    """Inverse-distance-weighted height: exact at each touch-off, never beyond the
+    highest or lowest one (no runaway extrapolation)."""
+    num = den = 0.0
+    for px, py, pz in PAPER_POINTS:
+        d2 = (x - px) ** 2 + (y - py) ** 2
+        if d2 < 1e-8:
+            return pz
+        w = 1.0 / d2
+        num += w * pz
+        den += w
+    return num / den
+
+
+def on_paper(points):
+    """Heights given relative to PAPER_Z become relative to the measured paper plane."""
+    return [(x, y, z - PAPER_Z + paper_z(x, y)) for x, y, z in points]
 
 
 def local_solve(m, tip, target, q_prev):
@@ -105,7 +133,62 @@ def shape(kind, cx, cy, size):
             hx = 16 * math.sin(t) ** 3
             hy = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
             pts.append((cx - hy / 17 * r, cy + hx / 17 * r))
-    return pts + [pts[0]]
+    return overlap(pts + [pts[0]])
+
+
+OVERLAP = 0.25                              # in, closed shapes carry on past their start
+
+
+def overlap(path, d=OVERLAP):
+    """Closed path: carry on along its first segments for d inches, so a lagging tip
+    still meets the start (owner 2026-12-22: gap at the start corner)."""
+    out = list(path)
+    for a, b in zip(path[:-1], path[1:]):
+        seg = math.dist(a, b)
+        if seg >= d:
+            out.append((a[0] + (b[0] - a[0]) * d / seg, a[1] + (b[1] - a[1]) * d / seg))
+            break
+        out.append(b)
+        d -= seg
+    return out
+
+
+# Stroke font: unit height, (u right, v up); each letter a list of polylines.
+def _arc(cu, cv, ru, rv, a0, a1, n=10):
+    return [(cu + ru * math.cos(math.radians(a0 + (a1 - a0) * i / n)),
+             cv + rv * math.sin(math.radians(a0 + (a1 - a0) * i / n))) for i in range(n + 1)]
+
+
+FONT = {
+    "M": (0.7, [[(0, 0), (0, 1), (0.35, 0.45), (0.7, 1), (0.7, 0)]]),
+    "E": (0.6, [[(0.6, 1), (0, 1), (0, 0), (0.6, 0)], [(0, 0.5), (0.45, 0.5)]]),
+    "R": (0.6, [[(0, 0), (0, 1), (0.42, 1)] + _arc(0.42, 0.75, 0.18, 0.25, 90, -90, 6)[1:] + [(0, 0.5)],
+                [(0.3, 0.5), (0.6, 0)]]),
+    "Y": (0.6, [[(0, 1), (0.3, 0.5), (0.6, 1)], [(0.3, 0.5), (0.3, 0)]]),
+    "C": (0.6, [_arc(0.3, 0.5, 0.3, 0.5, 45, 315, 14)]),
+    "H": (0.6, [[(0, 0), (0, 1)], [(0.6, 0), (0.6, 1)], [(0, 0.5), (0.6, 0.5)]]),
+    "I": (0.4, [[(0, 1), (0.4, 1)], [(0.2, 1), (0.2, 0)], [(0, 0), (0.4, 0)]]),
+    "S": (0.6, [_arc(0.3, 0.75, 0.3, 0.25, 20, 270, 9) + _arc(0.3, 0.25, 0.3, 0.25, 90, -160, 9)[1:]]),
+    "T": (0.6, [[(0, 1), (0.6, 1)], [(0.3, 1), (0.3, 0)]]),
+    "A": (0.6, [[(0, 0), (0.3, 1), (0.6, 0)], [(0.12, 0.4), (0.48, 0.4)]]),
+}
+GAP = 0.3                                   # letter spacing, in letter heights
+
+
+def text_strokes(word, x_base, height, cy):
+    """Strokes (inches, x y) for word, baseline at x_base, centred on y cy, reading +y;
+    'up' on the page is -x."""
+    word = word.upper()
+    widths = [FONT[c][0] if c in FONT else 0.6 for c in word]
+    total = (sum(widths) + GAP * (len(word) - 1)) * height
+    y0, strokes = cy - total / 2, []
+    for c, w in zip(word, widths):
+        if c not in FONT and c != " ":
+            raise SystemExit(f"no letter {c!r} in the font: {''.join(sorted(FONT))}")
+        for poly in FONT.get(c, (0, []))[1]:
+            strokes.append([(x_base - v * height, y0 + u * height) for u, v in poly])
+        y0 += (w + GAP) * height
+    return strokes
 
 
 def run(bus, qs, label):
@@ -130,6 +213,11 @@ def main():
     sh.add_argument("cx", type=float)
     sh.add_argument("cy", type=float)
     sh.add_argument("--size", type=float, default=2.0, help="overall size (in)")
+    tx = sub.add_parser("text")
+    tx.add_argument("word")
+    tx.add_argument("x_base", type=float, help="baseline x (in); letters rise toward -x")
+    tx.add_argument("--height", type=float, default=1.0)
+    tx.add_argument("--cy", type=float, default=0.0, help="centre y (in)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     s.PEN_MARGIN = s.PEN_TOUCH_MARGIN       # the pen is meant to touch here
@@ -144,36 +232,48 @@ def main():
         q0 = s.raw_to_q(raw)
         zd, zh = PAPER_Z - PRESS, PAPER_Z + HOVER
         if a.cmd == "line":
-            path = [(a.x1, a.y1), (a.x2, a.y2)]
+            strokes = [[(a.x1, a.y1), (a.x2, a.y2)]]
         elif a.cmd == "poly":
             if len(a.xy) < 4 or len(a.xy) % 2:
                 sys.exit("poly needs X Y pairs, at least two")
-            path = list(zip(a.xy[::2], a.xy[1::2]))
+            strokes = [list(zip(a.xy[::2], a.xy[1::2]))]
+        elif a.cmd == "text":
+            strokes = text_strokes(a.word, a.x_base, a.height, a.cy)
         else:
-            path = shape(a.kind, a.cx, a.cy, a.size)
-        A, B = path[0], path[-1]
+            strokes = [shape(a.kind, a.cx, a.cy, a.size)]
+        # Where the paper sits below PAPER_Z, let the pen reach it (this job's area only).
+        xy = [p for st in strokes for p in st] + [tuple(float(v) for v in tip(q0)[:2] / IN)]
+        low = min(0.0, min(paper_z(x, y) - PAPER_Z for x, y in xy))
+        s.PEN_MARGIN = s.PEN_TOUCH_MARGIN + low * IN
         t = time.time()
-        up_here = solve_path(m, tip, [tuple(tip(q0) / IN)[:2] + (zh,)], q0)
-        travel = solve_path(m, tip, stroke_points(tuple(tip(q0) / IN)[:2], A, zh)[1:], up_here[-1])
-        down = solve_path(m, tip, [(*A, zd)], travel[-1] if travel else up_here[-1])
-        pts = []
-        for p0, p1 in zip(path[:-1], path[1:]):
-            pts += stroke_points(p0, p1, zd)[1:]
-        draw = solve_path(m, tip, pts, down[-1])
-        up = solve_path(m, tip, [(*B, zh)], draw[-1])
-        print(f"planned in {time.time() - t:.1f}s: lift, {len(travel)} travel, down, "
-              f"{len(draw)} drawing pieces of {STEP:.0f} mm, lift", flush=True)
+        here = tuple(float(v) for v in tip(q0)[:2] / IN)
+        q = q0
+        plan = []                                   # (label, [joint dicts])
+        lift0 = solve_path(m, tip, on_paper([here + (zh,)]), q)
+        plan.append(("lift", lift0))
+        q = lift0[-1]
+        for k, st in enumerate(strokes):
+            tag = f"stroke {k + 1}/{len(strokes)}"
+            travel = solve_path(m, tip, on_paper(stroke_points(here, st[0], zh)[1:]), q)
+            q = travel[-1] if travel else q
+            down = solve_path(m, tip, on_paper([(*st[0], zd)]), q)
+            pts = []
+            for p0, p1 in zip(st[:-1], st[1:]):
+                pts += stroke_points(p0, p1, zd)[1:]
+            draw = solve_path(m, tip, on_paper(pts), down[-1])
+            up = solve_path(m, tip, on_paper([(*st[-1], zh)]), draw[-1])
+            plan += [(tag + " travel", travel), (tag + " pen down", down),
+                     (tag + " drawing", draw), (tag + " lift", up)]
+            q, here = up[-1], st[-1]
+        n_draw = sum(len(qs) for lb, qs in plan if lb.endswith("drawing"))
+        print(f"planned in {time.time() - t:.1f}s: {len(strokes)} stroke(s), "
+              f"{n_draw} drawing pieces of {STEP:.0f} mm", flush=True)
         if a.dry_run:
             print("DRY RUN: nothing moved.")
             return
         t = time.time()
-        run(bus, up_here, "lift")
-        run(bus, travel, "travel")
-        run(bus, down, "pen down")
-        t_draw = time.time()
-        run(bus, draw, "drawing")
-        print(f"stroke drawn in {time.time() - t_draw:.1f}s")
-        run(bus, up, "lift")
+        for label, qs in plan:
+            run(bus, qs, label)
         print(f"done in {time.time() - t:.1f}s; tip at "
               + ", ".join(f"{v:.2f}" for v in tip(s.raw_to_q(s.read_all(bus, motion.query))) / IN) + " in")
     except (s.Unsafe, motion.MoveError) as e:

@@ -262,6 +262,19 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
                     k -= 1
                 if (not mm["done"] and now - t0 > 2.5 and now - h[k][0] >= 2.0
                         and abs(v - h[k][1]) < 50):
+                    rem = mm["p0"] + mm["d"] - v
+                    if not mm.get("resent") and abs(rem) <= abs(mm["d"]) + NEAR[m]:
+                        # Sat still short of its target (stopped short, or ignored a command
+                        # while finishing the last one; X, 2026-12-22): send the rest once.
+                        cid, _g, _b, cw, _r, _mx = JOINTS[m]
+                        dr = s.RAW_RISING[m] if rem > 0 else ("cw" if s.RAW_RISING[m] == "ccw" else "ccw")
+                        sp, pu = speeds[m], max(1, round(abs(rem) * USTEP_REV / s.CPR))
+                        _send(bus, cid, [0xFD, (cw if dr == "cw" else cw ^ 0x80) | ((sp >> 8) & 0x0F),
+                                         sp & 0xFF, ACCEL, (pu >> 16) & 0xFF, (pu >> 8) & 0xFF, pu & 0xFF])
+                        print(f"\n{label}{m.upper()} sat {rem:+d} counts short; re-sent the rest", flush=True)
+                        mm["resent"] = True
+                        mm["hist"] = [(now, v)]
+                        continue
                     stop_all(f"{m.upper()} stalled at raw {v}")
             if stopped["why"]:
                 break

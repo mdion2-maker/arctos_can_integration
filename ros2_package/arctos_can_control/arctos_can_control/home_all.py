@@ -64,8 +64,12 @@ USTEP_REV = 3200     # pulses per motor turn (16 microsteps)
 #    C trip + 141436, B trip - 141247 (45.8 deg).
 # Wrist roll: from there, C ccw + B cw at speed 10 until C's roll input trips;
 #    zero both B and C at the trip; park 5 deg off it (C cw + B ccw).
-X_OFF, Y_OFF, Z_OFF, A_OFF = 17236, 304250, 582571, 199875  # A: set by eye 2026-12-22 (repeatable edge, 91.5 deg)
+X_OFF, Y_OFF, Z_OFF, A_OFF = 17236, 304250, 582571, 204244  # A: set by eye 2026-12-22 pm after the magnets were moved (93.5 deg)
 TILT_C_OFF, TILT_B_OFF = 141436, -141247
+TILT_DIR_SCALE_DEG = 45.8          # tilt zero to B's Dir trip, paired scale degrees
+# Where each sensor trips, in raw counts from that joint's zero (for --near):
+# X: zero = trip - X_OFF; Y: zero = trip - Y_OFF; Z: zero = trip + Z_OFF;
+# A: the CCW approach meets the sensor's near edge, ~6.4 deg before the CW edge (A_OFF).
 ROLL_PARK_DEG = 5.0
 LAG_LIMIT_DEG = 1.0
 
@@ -82,6 +86,9 @@ ap.add_argument("--only", nargs="+", choices=["x", "y", "z", "a", "wrist"],
                 help="home only these (default: all, in order)")
 ap.add_argument("--yes", action="store_true", help="do not ask before each joint")
 ap.add_argument("--dry-run", action="store_true", help="print the plan and exit")
+ap.add_argument("--near", action="store_true",
+                help="the arm sits at the zeros of the last homing (X, Y, Z, A zeroed there): "
+                     "go fast to 8 deg before each sensor, then creep as usual")
 args = ap.parse_args()
 
 ORDER = ["x", "y", "z", "a", "wrist"]
@@ -270,6 +277,27 @@ def tripped(cid):
     return lambda ios: f"trip io=0x{ios[cid]:02X}" if cid in ios and ios[cid] != IDLE else None
 
 
+# Expected trip raw, in the frame of the last homing's zeros (from the offsets above).
+NEAR_MARGIN_DEG = 8.0
+FAST = {"x": 30, "y": 25, "z": 30, "a": 30}
+
+
+def premove(name, approach, expect):
+    """--near: fast to NEAR_MARGIN_DEG short of where the sensor is expected."""
+    if not args.near:
+        return
+    cid, gear, _ = info(name)
+    sgn = 1 if approach == RAW_RISING[name] else -1
+    target = expect - sgn * deg_counts(gear, NEAR_MARGIN_DEG)
+    travel = (target - pos(cid)) * sgn
+    if travel < deg_counts(gear, 1.0):
+        return
+    print(f"  {name.upper()}: fast to {NEAR_MARGIN_DEG:.0f} deg short of the sensor", flush=True)
+    r, _ = single(name, approach, travel, FAST[name], tripped(cid), name.upper() + " fast")
+    if r:
+        print(f"  {name.upper()}: sensor came early ({r}); the slow approach redoes it", flush=True)
+
+
 def cleared(cid):
     return lambda ios: "clear" if ios.get(cid) == IDLE else None
 
@@ -313,6 +341,7 @@ def home_simple(name, approach, back, off_sign, off, speed, move_speed, search_d
     """bit: the IO bit (after masking) that goes low on the home sensor."""
     cid, gear, _ = info(name)
     label = name.upper()
+    premove(name, approach, EXPECT[name])
     start = io(cid)
     if start != IDLE and not (start & bit) and back is not None:
         # Resting on its own home sensor: back off until clear, 5 deg more, then approach.
@@ -351,6 +380,7 @@ def home_a():
     zero the sensor is CCW. Go CCW to it and through it (it is ~6.4 deg wide; A's driver
     lets it pass), 3 deg more, then creep CW back onto the calibrated edge and on to the zero."""
     cid, gear, _ = info("a")
+    premove("a", "ccw", EXPECT["a"])
     if io(cid) == IDLE:
         r, _ = single("a", "ccw", deg_counts(gear, 150), 10, tripped(cid), "A")
         if r is None:
@@ -369,7 +399,7 @@ def home_a():
     trip = fin[cid]
     print(f"  A: CW edge at raw {trip}")
     target = trip - A_OFF
-    fin = goto_raw("a", target, 15, "A")
+    fin = goto_raw("a", target, 30, "A")
     print(f"  A: at raw {fin} (target {target}); zeroing")
     set_zero([cid])
     print("  A: homed")
@@ -433,13 +463,19 @@ def home_wrist():
     def dir_or_wrong(ios):
         return en_trip(ios) or dir_trip(ios)
 
+    if args.near:
+        print("  wrist: fast to 8 deg (scale) short of the tilt sensor", flush=True)
+        r, _ = pair("cw", "cw", TILT_DIR_SCALE_DEG - NEAR_MARGIN_DEG, 30, dir_or_wrong, "wrist fast")
+        if r:
+            print(f"  wrist: sensor came early ({r}); backing off 10 deg", flush=True)
+            pair("ccw", "ccw", 10, 15, None, "wrist back")
     r, fin = pair("cw", "cw", 120, 15, dir_or_wrong, "wrist tilt")
     if r != "Dir":
         raise Abort(f"wrist: tilt search ended with {r!r}, expected B's Dir -- not zeroing")
     print(f"  wrist: Dir tripped at C {fin[c_id]}, B {fin[b_id]}")
     c_t, b_t = fin[c_id] + TILT_C_OFF, fin[b_id] + TILT_B_OFF
     deg = abs(TILT_C_OFF) * 360 / CPR / c_gear
-    pair("ccw", "ccw", deg, 10, None, "wrist to tilt zero")
+    pair("ccw", "ccw", deg, 30, None, "wrist to tilt zero")
     print(f"  wrist: at tilt zero (C {pos(c_id)} target {c_t}, B {pos(b_id)} target {b_t})")
 
     r, fin = pair("ccw", "cw", 160, 10, roll_trip, "wrist roll")
@@ -447,18 +483,20 @@ def home_wrist():
         raise Abort("wrist: no roll sensor within 160 deg (about one gripper turn) -- not zeroing")
     print(f"  wrist: roll sensor tripped at C {fin[c_id]}, B {fin[b_id]}; zeroing B and C")
     set_zero([b_id, c_id])
-    pair("cw", "ccw", ROLL_PARK_DEG, 10, None, "wrist park")
+    pair("cw", "ccw", ROLL_PARK_DEG, 20, None, "wrist park")
     # The raw tilt zero is 15 deg above level (arm_safety.TILT_OFFSET_DEG, owner 2026-12-22);
     # finish level: C cw + B cw is tilt down.
     level = safety.TILT_OFFSET_DEG / safety.TILT_PER_SCALE_DEG
-    pair("cw", "cw", level, 10, None, "wrist level")
+    pair("cw", "cw", level, 20, None, "wrist level")
     print(f"  wrist: homed; parked {ROLL_PARK_DEG} deg off the roll sensor, tilted level")
 
 
+EXPECT = {"x": X_OFF, "y": Y_OFF, "z": -Z_OFF, "a": A_OFF - int(6.4 * 48 / 360 * CPR)}
+
 STEPS = {
-    "x": lambda: home_simple("x", "ccw", "cw", -1, X_OFF, 5, 5, 360, 0b10),
-    "y": lambda: home_simple("y", "cw", "ccw", -1, Y_OFF, 10, 20, 170, 0b01),
-    "z": lambda: home_simple("z", "cw", "ccw", +1, Z_OFF, 10, 20, 135, 0b01),
+    "x": lambda: home_simple("x", "ccw", "cw", -1, X_OFF, 5, 20, 360, 0b10),
+    "y": lambda: home_simple("y", "cw", "ccw", -1, Y_OFF, 10, 25, 170, 0b01),
+    "z": lambda: home_simple("z", "cw", "ccw", +1, Z_OFF, 10, 30, 135, 0b01),
     "a": home_a,
     "wrist": home_wrist,
 }
