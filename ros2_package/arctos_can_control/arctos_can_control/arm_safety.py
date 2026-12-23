@@ -99,7 +99,7 @@ SURFACE_BELOW_BASE_M = -1.75 * 0.0254
 # along the gripper's pointing axis). 0 = no tool. The tool tip is what goto_xyz and
 # pick.py aim, and the pen is checked against the surface with its own margin.
 # PEN_MARGIN is lowered (goto_xyz --touch) only for moves meant to touch the paper.
-PEN_LENGTH_M = 4.25 * 0.0254   # pen re-seated, touch-off 2026-12-22 pm at (-18.75, 0)
+PEN_LENGTH_M = 0.0   # no pen: marker removed 2026-12-23 (was 4.25 in); aim is the fingers' tip
 PEN_MARGIN = 0.010
 PEN_TOUCH_MARGIN = -0.003   # --touch: pen tip may press up to 3 mm into the surface
 SELF_MARGIN = 0.015      # m between non-adjacent parts

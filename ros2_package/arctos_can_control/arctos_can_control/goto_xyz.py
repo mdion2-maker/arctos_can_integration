@@ -5,6 +5,7 @@
     python3 goto_xyz.py 0 381 51 --units mm
     python3 goto_xyz.py 10 0 12 --dry-run      # plan and check only, move nothing
     python3 goto_xyz.py 0 15 4 --down          # gripper pointing straight down, to grab
+    python3 goto_xyz.py 0 15 4 --align x       # straight down, fingers side by side along x (or y)
 
 Base frame (the URDF's base_link): origin on the table under X's axis, +x toward X's
 motor, +y to the arm's left seen from behind, +z up. The tip is the far end of the
@@ -39,7 +40,7 @@ import sys
 import time
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import least_squares, minimize
 
 import can
 
@@ -49,15 +50,19 @@ import motion
 HERE = os.path.dirname(os.path.abspath(__file__))
 UNITS = {"in": 0.0254, "mm": 0.001, "m": 1.0}
 IK_KEYS = ["x", "y", "z", "a", "tilt"]
+ALL_KEYS = IK_KEYS + ["roll"]
+# --align keeps the roll below C's roll sensor (roll 0, a few deg wide): moves stop on it, and
+# C's driver will not turn ccw while on it (2026-12-23).
+ALIGN_ROLL_MAX = -4.0
 HOLD = {"y", "z", "a", "tilt"}             # gravity-loaded: leave coils on
 SPEED = {"x": 10, "y": 20, "z": 10, "a": 10, "tilt": 10}
 ORDERS = [
-    ["x", "tilt", "a", "z", "y"],          # turn and shape upright, lower with Y last
-    ["y", "z", "tilt", "a", "x"],          # raise first, then turn
-    ["z", "y", "tilt", "a", "x"],
-    ["tilt", "a", "z", "y", "x"],
-    ["x", "y", "z", "tilt", "a"],
-    ["y", "x", "z", "tilt", "a"],
+    ["x", "tilt", "roll", "a", "z", "y"],          # turn and shape upright, lower with Y last
+    ["y", "z", "tilt", "roll", "a", "x"],          # raise first, then turn
+    ["z", "y", "tilt", "roll", "a", "x"],
+    ["tilt", "roll", "a", "z", "y", "x"],
+    ["x", "y", "z", "tilt", "roll", "a"],
+    ["y", "x", "z", "tilt", "roll", "a"],
 ]
 
 
@@ -77,6 +82,11 @@ class Tip:
     def __init__(self, m):
         self.m = m
         self.local = m.tool_local      # the pen tip if a pen is set (arm_safety.PEN_LENGTH_M)
+        # The way the fingers open and close, in Link_6's frame.
+        j = m.by_child["Left_jaw_1"]
+        t0 = m.link_tfs({k: 0.0 for k in ALL_KEYS})
+        d = (t0[j["parent"]] @ s._tf(j["xyz"], j["rpy"]))[:3, :3] @ np.asarray(j["axis"], float)
+        self.jaw_local = t0["Link_6_1"][:3, :3].T @ (d / np.linalg.norm(d))
 
     def __call__(self, q):
         return (self.m.link_tfs(q)["Link_6_1"] @ self.local)[:3]
@@ -84,6 +94,14 @@ class Tip:
     def pointing(self, q):
         """Unit vector the gripper points along: its roll axis, outward."""
         return -(self.m.link_tfs(q)["Link_6_1"][:3, :3] @ np.array([0.0, 1.0, 0.0]))
+
+    def jaw_axis(self, q):
+        """Unit vector along the line between the two fingers, base frame."""
+        return self.m.link_tfs(q)["Link_6_1"][:3, :3] @ self.jaw_local
+
+    def align_error_deg(self, q, axis):
+        """Angle between the fingers' line and the base's x or y axis (either way round)."""
+        return math.degrees(math.acos(min(1.0, abs(self.jaw_axis(q)["xy".index(axis)]))))
 
     def down_error_deg(self, q):
         return math.degrees(math.acos(max(-1.0, min(1.0, -self.pointing(q)[2]))))
@@ -128,6 +146,34 @@ def solve(m, tip, target, q0, down=False):
     return best
 
 
+def align(m, tip, target, q0, qt, axis):
+    """From a pointing-down solution qt, turn the roll so the two fingers sit side by side
+    along the base's x or y axis, re-fitting all joints so the tip stays on target. The
+    fingers look the same half a turn round, so the smaller safe roll move is taken."""
+    lo = np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS])
+    hi = np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS])
+    hi[ALL_KEYS.index("roll")] = ALIGN_ROLL_MAX
+    other = 1 - "xy".index(axis)
+
+    def f(v):
+        q = dict(zip(ALL_KEYS, v))
+        return np.r_[(tip(q) - target) * 10, tip.pointing(q)[:2], tip.jaw_axis(q)[other]]
+
+    found = []
+    for r0 in range(-165, -4, 30):
+        v0 = np.clip([qt[k] for k in IK_KEYS] + [r0], lo + 0.01, hi - 0.01)
+        v = least_squares(f, v0, bounds=(lo, hi), x_scale=30.0, max_nfev=30).x
+        q = dict(zip(ALL_KEYS, (float(u) for u in v)))
+        err = float(np.linalg.norm(tip(q) - target))
+        if err > 0.002 or tip.down_error_deg(q) > 2.0 or tip.align_error_deg(q, axis) > 1.0:
+            continue
+        found.append((sum(abs(q[k] - q0[k]) * (0.3 if k == "x" else 1) for k in ALL_KEYS), q, err))
+    for t, q, err in sorted(found, key=lambda e: e[0]):
+        if not m.evaluate(q)[0]:
+            return t, q, err
+    return None
+
+
 def leg(raw, key, dq):
     """One planned move: new raw, and the script command for it."""
     r = dict(raw)
@@ -141,6 +187,14 @@ def leg(raw, key, dq):
         cmd = ["joint_pair_move.py", "c", cdir, f"{abs(sd):.3f}", "b", bdir, f"{abs(sd):.3f}",
                "--speed", str(SPEED["tilt"]), "--leave-coils", "on",
                "--csv", f"/tmp/goto_xyz_tilt_{int(time.time())}.csv"]
+    elif key == "roll":
+        sd = dq / s.ROLL_PER_SCALE_DEG
+        d = sd * s.cpd("b") * s.SIGN["roll"]
+        r["b"] += d
+        r["c"] += d
+        cmd = ["joint_pair_move.py", "c", "ccw" if d > 0 else "cw", f"{abs(sd):.3f}",
+               "b", "cw" if d > 0 else "ccw", f"{abs(sd):.3f}", "--speed", str(SPEED["tilt"]),
+               "--leave-coils", "on", "--csv", f"/tmp/goto_xyz_roll_{int(time.time())}.csv"]
     else:
         d = s.SIGN[key] * dq * s.cpd(key)
         r[key] += d
@@ -154,7 +208,7 @@ def leg(raw, key, dq):
 
 def plan(m, raw0, qt):
     q0 = s.raw_to_q(raw0)
-    moves = {k: qt[k] - q0[k] for k in IK_KEYS if abs(qt[k] - q0[k]) >= 0.05}
+    moves = {k: qt[k] - q0[k] for k in ALL_KEYS if abs(qt[k] - q0[k]) >= 0.05}
     memo = {}
     for order in ORDERS:
         steps, raw, ok = [], dict(raw0), True
@@ -192,10 +246,14 @@ def main():
                     help="one joint at a time instead of all together")
     ap.add_argument("--down", action="store_true",
                     help="point the gripper straight down (within 2 deg), e.g. to grab from above")
+    ap.add_argument("--align", choices=["x", "y"],
+                    help="point straight down with the two fingers side by side along this base axis")
     ap.add_argument("--touch", action="store_true",
                     help="let the pen tip reach the surface (for writing); otherwise it keeps "
                          f"{s.PEN_MARGIN * 1000:.0f} mm clear")
     a = ap.parse_args()
+    if a.align:
+        a.down = True
     if a.touch:
         s.PEN_MARGIN = s.PEN_TOUCH_MARGIN
     target = np.array([a.x, a.y, a.z]) * UNITS[a.units]
@@ -218,14 +276,21 @@ def main():
 
     print("solving ...", flush=True)
     sol = solve(m, tip, target, q0, a.down)
+    if sol is not None and a.align:
+        sol = align(m, tip, target, q0, sol[1], a.align)
     if sol is None:
         sys.exit("No safe pose puts the tip there" + (" pointing down" if a.down else "")
+                 + (f" with the fingers along {a.align} (the roll must stay off its sensor; "
+                    "try the other axis or a point an inch or two away)" if a.align else "")
                  + ": out of reach, or every solution breaks a soft limit or comes within the "
                  "margins (30 mm of the surface, 15 mm between parts).")
     _, qt, err = sol
     print("pose:     " + "  ".join(f"{k} {qt[k]:+.1f}" for k in IK_KEYS + ["roll"])
           + f"   (model error {err * 1000:.1f} mm, gripper "
           + f"{tip.down_error_deg(qt):.1f} deg from straight down)")
+
+    if a.align:
+        print(f"fingers:  side by side along {a.align} (within {tip.align_error_deg(qt, a.align):.1f} deg)")
 
     if all(abs(v) < 20 for v in motion.deltas_for(q0, qt).values()):
         print("already there: nothing to move.")

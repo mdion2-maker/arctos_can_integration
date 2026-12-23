@@ -281,7 +281,7 @@ def tripped(cid):
 
 # Expected trip raw, in the frame of the last homing's zeros (from the offsets above).
 NEAR_MARGIN_DEG = {"x": 8.0, "y": 4.0, "z": 4.0, "a": 8.0}   # Y, Z: 150:1, slow creeps
-FAST = {"x": 30, "y": 25, "z": 40, "a": 40}
+FAST = {"x": 30, "y": 15, "z": 40, "a": 40}
 
 
 def premove(name, approach, expect):
@@ -483,7 +483,9 @@ def home_wrist():
         if r:
             print(f"  wrist: sensor came early ({r}); backing off 10 deg", flush=True)
             pair("ccw", "ccw", 10, 15, None, "wrist back")
-    r, fin = pair("cw", "cw", 120, 15, dir_or_wrong, "wrist tilt")
+    # Scale degrees: 1 is ~2.8 real degrees of tilt. The two tilt sensors are 78.9 apart, so
+    # going further than that means the sensor is not being read (2026-12-23).
+    r, fin = pair("cw", "cw", 12 if args.near else 80, 15, dir_or_wrong, "wrist tilt")
     if r != "Dir":
         raise Abort(f"wrist: tilt search ended with {r!r}, expected B's Dir -- not zeroing")
     print(f"  wrist: Dir tripped at C {fin[c_id]}, B {fin[b_id]}")
@@ -509,7 +511,7 @@ EXPECT = {"x": X_OFF, "y": Y_OFF, "z": -Z_OFF, "a": A_OFF - int(6.4 * 48 / 360 *
 
 STEPS = {
     "x": lambda: home_simple("x", "ccw", "cw", -1, X_OFF, 5, 20, 360, 0b10),
-    "y": lambda: home_simple("y", "cw", "ccw", -1, Y_OFF, 10, 25, 170, 0b01),
+    "y": lambda: home_simple("y", "cw", "ccw", -1, Y_OFF, 10, 15, 170, 0b01),  # 15: Y came back ~20 deg off at 25 (2026-12-23, slip suspected)
     "z": lambda: home_simple("z", "cw", "ccw", +1, Z_OFF, 10, 30, 135, 0b01),
     "a": home_a,
     "wrist": home_wrist,

@@ -206,9 +206,15 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
         print(f"{label}moving together: " + ", ".join(
             f"{m} {d * 360 / s.CPR / s.GEAR[m]:+.2f} deg @ speed {speeds[m]}"
             for m, d in deltas.items()) + f"  (~{t_exp:.1f}s)", flush=True)
+    leaving_roll = False
     for i, mk in io_ids.items():
         v = _query(bus, i, 0x34, 0.25)
         if v is not None and (v & mk) != mk:
+            if i == 0x06 and deltas.get("c", 0) < 0:
+                # C's input is the once-a-turn roll sensor, not a stop. C cw backs off it
+                # (its driver refuses ccw while on it): ignore it until it reads clear.
+                leaving_roll = True
+                continue
             raise s.Unsafe(f"0x{i:02X} starts with an endstop input low (io=0x{v:02X}); move it off first")
 
     stopped = {"why": None}
@@ -295,6 +301,10 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
             if n % 3 == 0 and stopped["why"] is None:
                 for i, mk in io_ids.items():
                     v = _query(bus, i, 0x34)
+                    if i == 0x06 and leaving_roll:
+                        if v is not None and (v & mk) == mk:
+                            leaving_roll = False       # clear: watch it again
+                        continue
                     if v is not None and (v & mk) != mk:
                         stop_all(f"endstop on 0x{i:02X} (io=0x{v:02X})")
                         break

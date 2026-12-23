@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Arctos go-to panel: type x, y, z (inches, base frame) and press Go.
+"""Arctos go-to panel: type x, y (inches from the base) and z (inches above
+the table) and press Go. goto_xyz.py itself takes z from the base; this converts.
 
 Every move runs goto_xyz.py (all joints together, arm_safety's checks); the panel
 adds no way around them. STOP sends 0xF7 to every joint first, then ends the move.
-The live readout polls positions twice a second (position queries only).
+The live readout polls positions twice a second (position queries only), and pauses
+while a move runs.
 
     python3 gui/goto_panel.py
 """
@@ -15,7 +17,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox
 
 PKG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ros2_package",
                    "arctos_can_control", "arctos_can_control")
@@ -23,86 +25,144 @@ PKG = os.path.abspath(PKG)
 sys.path.insert(0, PKG)
 
 import can  # noqa: E402
+import arctos_can_control_panel as look  # noqa: E402  (shared colors, photo, leaf buttons)
 import arm_safety as s  # noqa: E402
 import goto_xyz as g  # noqa: E402
 import motion  # noqa: E402
 
 IN = 0.0254
+TABLE_Z = s.SURFACE_BELOW_BASE_M / IN      # table height in the base frame, inches (-1.75)
 
 
 class Panel:
     def __init__(self, root):
         self.root = root
-        root.title("Arctos go-to")
+        root.title("Arctos Go-To")
         self.proc = None
         self.lines = queue.Queue()
         self.bus = can.interface.Bus(channel="can0", interface="socketcan")
         self.model = s.model()
         self.tip = g.Tip(self.model)
 
-        f = ttk.Frame(root, padding=10)
-        f.grid(sticky="nsew")
-        root.columnconfigure(0, weight=1)
-        root.rowconfigure(0, weight=1)
+        # Same look as the CAN Control Panel: photo and leaf buttons on the left 3/8,
+        # beige side with a black rounded log on the right.
+        root.minsize(940, 560)
+        root.geometry("980x600")
+        self.canvas = tk.Canvas(root, highlightthickness=0, bg=look.BEIGE_BG)
+        self.canvas.pack(fill="both", expand=True)
+        self._bg_photo = self._bg_id = self._resize_job = None
+        self._last_size = (0, 0)
+        self._bg_source = (look.Image.open(look.BACKGROUND_PATH)
+                           if look.Image is not None and os.path.exists(look.BACKGROUND_PATH) else None)
+        self.canvas.create_text(20, 22, anchor="w", text="Arctos Go-To", fill=look.TITLE_BROWN,
+                                font=("sans-serif", 15, "bold"))
+        self.canvas.create_text(20, 46, anchor="w", text="Inches. X, Y from the base; Z above the table",
+                                fill=look.TITLE_BROWN, font=("sans-serif", 9))
 
-        # target
-        tgt = ttk.LabelFrame(f, text="Target (inches, base frame)", padding=8)
-        tgt.grid(row=0, column=0, sticky="ew")
+        def leaf(text, command):
+            return look.LeafButton(self.canvas, 145, 106, length=190, width=72, stem_len=14, text=text,
+                                   command=command, angle_deg=90, font=look.BUTTON_FONT)
+
+        self.go_btn = leaf("Go", self.go)
+        self.dry_btn = leaf("Dry Run", lambda: self.go(dry=True))
+        self.cur_btn = leaf("Use Current", self.fill_current)
+        self.home_btn = leaf("Home (zeros)", self.home)
+        self.open_btn = leaf("Open Gripper", lambda: self.grip("open"))
+        self.close_btn = leaf("Close Gripper", lambda: self.grip("close"))
+        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.home_btn, self.open_btn, self.close_btn]
+        self.credit = self.canvas.create_text(0, 0, anchor="se", text="Photo by Annie Spratt on Unsplash",
+                                              fill=look.TEXT_CREAM, font=("sans-serif", 8))
+
+        # target, STOP and live readout, above the log
+        self.top = tk.Frame(self.canvas, bg=look.BEIGE_BG)
+        self.top.columnconfigure(0, weight=1)
+        tgt = tk.Frame(self.top, bg=look.BEIGE_BG)
+        tgt.grid(row=0, column=0, sticky="w")
         self.vars = {}
         for i, k in enumerate(("x", "y", "z")):
-            ttk.Label(tgt, text=k.upper(), font=("TkDefaultFont", 12, "bold")).grid(row=0, column=2 * i, padx=(0 if i == 0 else 12, 4))
-            v = tk.StringVar(value={"x": "-18.75", "y": "0", "z": "-1.25"}[k])
-            e = ttk.Entry(tgt, textvariable=v, width=8, font=("TkDefaultFont", 12))
-            e.grid(row=0, column=2 * i + 1)
+            tk.Label(tgt, text=k.upper(), bg=look.BEIGE_BG, fg=look.TITLE_BROWN,
+                     font=("sans-serif", 14, "bold")).grid(row=0, column=2 * i, padx=(0 if i == 0 else 12, 5))
+            v = tk.StringVar()      # blank: no move until a target is typed
+            e = tk.Entry(tgt, textvariable=v, width=6, font=("sans-serif", 14), justify="center",
+                         bg="white", fg=look.TITLE_BROWN, insertbackground=look.TITLE_BROWN, relief="flat",
+                         highlightthickness=2, highlightbackground=look.LEAF_GREEN_LIGHT,
+                         highlightcolor=look.LEAF_GREEN)
+            e.grid(row=0, column=2 * i + 1, ipady=4)
             e.bind("<Return>", lambda _e: self.go())
             self.vars[k] = v
-        self.down = tk.BooleanVar(value=True)
-        self.touch = tk.BooleanVar(value=False)
-        ttk.Checkbutton(tgt, text="Point down", variable=self.down).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        ttk.Checkbutton(tgt, text="Touch paper (pen may reach the surface)", variable=self.touch).grid(row=1, column=3, columnspan=4, sticky="w", pady=(6, 0))
-        ttk.Button(tgt, text="Use current position", command=self.fill_current).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-        # buttons
-        b = ttk.Frame(f, padding=(0, 8))
-        b.grid(row=1, column=0, sticky="ew")
-        self.go_btn = ttk.Button(b, text="Go", command=self.go, width=10)
-        self.go_btn.grid(row=0, column=0, padx=(0, 6))
-        self.dry_btn = ttk.Button(b, text="Dry run", command=lambda: self.go(dry=True), width=10)
-        self.dry_btn.grid(row=0, column=1, padx=6)
-        self.home_btn = ttk.Button(b, text="Home (zeros)", command=self.home, width=12)
-        self.home_btn.grid(row=0, column=2, padx=6)
-        stop = tk.Button(b, text="STOP", command=self.stop, bg="#c62828", fg="white",
-                         activebackground="#8e0000", activeforeground="white",
-                         font=("TkDefaultFont", 14, "bold"), width=10, height=1)
-        stop.grid(row=0, column=3, padx=(18, 0))
+        # The gripper always points straight down; pick which way the two fingers line up.
+        row = tk.Frame(tgt, bg=look.BEIGE_BG)
+        row.grid(row=1, column=0, columnspan=6, sticky="w", pady=(8, 0))
+        tk.Label(row, text="Fingers along", bg=look.BEIGE_BG, fg=look.TITLE_BROWN,
+                 font=look.SMALL_BUTTON_FONT).pack(side="left", padx=(0, 8))
+        self.align = tk.StringVar(value="x")
+        for k in ("x", "y"):
+            tk.Radiobutton(row, text=f"{k.upper()} axis", variable=self.align, value=k, indicatoron=False,
+                           width=8, font=look.SMALL_BUTTON_FONT, bg=look.LEAF_GREEN_DISABLED, fg="white",
+                           selectcolor=look.LEAF_GREEN, activebackground=look.LEAF_GREEN_LIGHT,
+                           activeforeground="white", relief="flat", offrelief="flat", bd=0,
+                           highlightthickness=0, pady=4).pack(side="left", padx=(0, 4))
+        # STOP stays red and always active: it must not blend in with the leaves.
+        tk.Button(self.top, text="STOP", command=self.stop, bg="#c62828", fg="white",
+                  activebackground="#8e0000", activeforeground="white", relief="flat",
+                  font=("sans-serif", 18, "bold"), width=7, height=2).grid(row=0, column=1, sticky="ne")
         root.bind("<Escape>", lambda _e: self.stop())
 
-        # live readout
-        live = ttk.LabelFrame(f, text="Now", padding=8)
-        live.grid(row=2, column=0, sticky="ew")
-        self.tip_lbl = ttk.Label(live, text="tip: -", font=("TkFixedFont", 11))
-        self.tip_lbl.grid(row=0, column=0, sticky="w")
-        self.q_lbl = ttk.Label(live, text="joints: -", font=("TkFixedFont", 10))
-        self.q_lbl.grid(row=1, column=0, sticky="w")
-        self.trust_lbl = ttk.Label(live, text="", font=("TkDefaultFont", 10))
-        self.trust_lbl.grid(row=2, column=0, sticky="w")
+        def line(row, font, color=look.TITLE_BROWN):
+            w = tk.Label(self.top, text="", bg=look.BEIGE_BG, fg=color, font=font, anchor="w")
+            w.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8 if row == 1 else 0, 0))
+            return w
 
-        # log
-        lg = ttk.LabelFrame(f, text="Log", padding=4)
-        lg.grid(row=3, column=0, sticky="nsew")
-        f.rowconfigure(3, weight=1)
-        f.columnconfigure(0, weight=1)
-        self.log = tk.Text(lg, height=14, width=96, font=("TkFixedFont", 9), state="disabled")
-        self.log.grid(sticky="nsew")
-        lg.rowconfigure(0, weight=1)
-        lg.columnconfigure(0, weight=1)
+        self.tip_lbl = line(1, ("monospace", 12, "bold"))
+        self.q_lbl = line(2, ("monospace", 9))
+        self.trust_lbl = line(3, look.SMALL_BUTTON_FONT)
+        self.status = line(4, look.SMALL_BUTTON_FONT, look.LEAF_GREEN_DARK)
+        self.status.configure(text="Ready.")
+        self.top_win = self.canvas.create_window(0, 0, anchor="nw", window=self.top)
 
-        self.status = ttk.Label(f, text="idle")
-        self.status.grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.log = tk.Text(self.canvas, bg="#000000", fg=look.LEAF_GREEN_LIGHT, font=look.LOG_FONT, wrap="word",
+                           bd=0, highlightthickness=0, state="disabled")
+        self.log_win = self.canvas.create_window(0, 0, anchor="nw", window=self.log)
+        self.canvas.bind("<Configure>", self._on_resize)
 
         root.after(200, self.poll)
         root.after(100, self.drain)
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    # --- layout ---------------------------------------------------------------
+    def _on_resize(self, event):
+        if self._resize_job is not None:
+            self.root.after_cancel(self._resize_job)
+        self._resize_job = self.root.after(60, lambda: self._layout(event.width, event.height))
+
+    def _layout(self, w, h):
+        self._resize_job = None
+        if (w, h) == self._last_size:
+            return
+        self._last_size = (w, h)
+        c = self.canvas
+        side = round(w * 3 / 8)
+        c.delete("panel")
+        c.create_rectangle(side, 0, w, h, fill=look.BEIGE_BG, width=0, tags="panel")
+        x1, x2, y1, y2 = side + 20, w - 10, 208, h - 10
+        c.create_polygon(look.rounded_rect_points(x1, y1, x2, y2, 20), smooth=True, fill="#000000",
+                         outline=look.LEAF_GREEN_DARK, width=2, tags="panel")
+        c.tag_lower("panel")
+        if self._bg_source is not None:
+            self._bg_photo = look.ImageTk.PhotoImage(look.ImageOps.fit(
+                self._bg_source, (side, h), method=look.Image.LANCZOS, centering=(0.65, 0.6)))
+            if self._bg_id is None:
+                self._bg_id = c.create_image(0, 0, anchor="nw")
+            c.itemconfigure(self._bg_id, image=self._bg_photo)
+            c.tag_lower(self._bg_id)
+        step = min(look.BUTTON_MAX_SPACING, (h - 76 - 106) / (len(self.leaves) - 1))
+        for i, b in enumerate(self.leaves):
+            b.reposition(side / 2, 106 + i * step)
+        c.coords(self.credit, side - 12, h - 12)
+        c.coords(self.top_win, x1, 14)
+        c.itemconfigure(self.top_win, width=x2 - x1)
+        c.coords(self.log_win, x1 + 20, y1 + 20)
+        c.itemconfigure(self.log_win, width=x2 - x1 - 40, height=y2 - y1 - 40)
 
     # --- helpers ------------------------------------------------------------
     def write(self, text):
@@ -112,9 +172,9 @@ class Panel:
         self.log.configure(state="disabled")
 
     def busy(self, on, what=""):
-        for w in (self.go_btn, self.dry_btn, self.home_btn):
-            w.state(["disabled"] if on else ["!disabled"])
-        self.status.configure(text=what if on else "idle")
+        for b in self.leaves:
+            b.set_enabled(not on)
+        self.status.configure(text=what.capitalize() + "..." if on else "Ready.")
 
     def read_raw(self):
         try:
@@ -126,6 +186,7 @@ class Panel:
         raw = self.read_raw()
         if raw:
             p = self.tip(s.raw_to_q(raw)) / IN
+            p[2] -= TABLE_Z
             for k, v in zip(("x", "y", "z"), p):
                 self.vars[k].set(f"{v:.2f}")
 
@@ -133,7 +194,8 @@ class Panel:
     def run(self, cmd, what):
         if self.proc is not None:
             return
-        self.write("$ " + " ".join(os.path.basename(c) if c.endswith(".py") else c for c in cmd[1:]))
+        self.write("$ " + (" ".join(os.path.basename(c) if c.endswith(".py") else c for c in cmd[2:])
+                           if "-c" not in cmd else what))
         self.proc = subprocess.Popen(cmd, cwd=PKG, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, bufsize=1, start_new_session=True)
         self.busy(True, what)
@@ -152,26 +214,32 @@ class Panel:
         except ValueError:
             self.write("x, y and z must be numbers (inches)")
             return
-        cmd = [sys.executable, "-u", os.path.join(PKG, "goto_xyz.py"), str(x), str(y), str(z)]
-        if self.down.get():
-            cmd.append("--down")
-        if self.touch.get():
-            cmd.append("--touch")
+        base_z = round(z + TABLE_Z, 4)
+        self.write(f"Target: {z:g} in above the table (z {base_z:g} from the base, as the lines below show it)")
+        cmd = [sys.executable, "-u", os.path.join(PKG, "goto_xyz.py"), str(x), str(y), str(base_z)]
+        cmd += ["--align", self.align.get()]      # straight down, fingers along x or y
         cmd.append("--dry-run" if dry else "--yes")
-        self.run(cmd, ("planning" if dry else "moving") + f" to ({x}, {y}, {z})")
+        self.run(cmd, ("planning" if dry else "moving") + f" to ({x:g}, {y:g}), {z:g} in above the table")
 
     def home(self):
         code = ("import can, arm_safety as s, motion\n"
                 "bus = can.interface.Bus(channel='can0', interface='socketcan')\n"
                 "try:\n"
                 "    q0 = s.raw_to_q(s.read_all(bus, motion.query))\n"
-                "    q1 = {k: 0.0 for k in q0}; q1['roll'] = q0['roll']\n"
+                "    q1 = {k: 0.0 for k in q0}; q1['roll'] = -5.0 * s.ROLL_PER_SCALE_DEG\n"   # roll as home_all parks it
                 "    motion.move_together(bus, motion.deltas_for(q0, q1), label='home: ')\n"
                 "except (s.Unsafe, motion.MoveError) as e:\n"
                 "    raise SystemExit(f'STOPPED: {e}')\n"
                 "finally:\n"
                 "    bus.shutdown()\n")
         self.run([sys.executable, "-u", "-c", code], "moving home")
+
+    def grip(self, what):
+        code = ("import sys, pick\n"
+                "a = pick.gripper(pick.OPEN if sys.argv[1] == 'open' else pick.CLOSE)\n"
+                "sys.exit('the gripper did not answer') if a is None else print(f'gripper {sys.argv[1]}: {a} deg')\n")
+        self.run([sys.executable, "-u", "-c", code, what],
+                 "opening the gripper" if what == "open" else "closing the gripper")
 
     def stop(self):
         for _ in range(2):
@@ -208,21 +276,32 @@ class Panel:
         self.root.after(100, self.drain)
 
     def poll(self):
+        if self.proc is not None:       # keep the bus to the move (polling may cost it replies)
+            self.root.after(500, self.poll)
+            return
         raw = self.read_raw()
         if raw:
             q = s.raw_to_q(raw)
             p = self.tip(q) / IN
-            self.tip_lbl.configure(text=f"tip:  x {p[0]:+7.2f}   y {p[1]:+7.2f}   z {p[2]:+7.2f} in")
+            self.tip_lbl.configure(text=f"tip:  x {p[0]:+7.2f}   y {p[1]:+7.2f}   z {p[2] - TABLE_Z:+7.2f} in above table")
             self.q_lbl.configure(text="joints: " + "  ".join(f"{k} {v:+.1f}" for k, v in q.items()))
             why = s.trust_problem(raw)
             self.trust_lbl.configure(text="positions trusted" if why is None else "NOT trusted: re-home or accept",
-                                     foreground="#2e7d32" if why is None else "#c62828")
+                                     fg="#2e7d32" if why is None else "#c62828")
         else:
             self.tip_lbl.configure(text="tip: no reply from the drivers")
+            self.q_lbl.configure(text="")
+            self.trust_lbl.configure(text="position unknown", fg="#c62828")
         self.root.after(500, self.poll)
 
 
 if __name__ == "__main__":
     root = tk.Tk()
-    Panel(root)
+    try:
+        Panel(root)
+    except Exception as e:      # started from an icon there is no terminal to show this
+        root.withdraw()
+        messagebox.showerror("Arctos go-to", f"Could not start: {e}\n\nIs the CAN adapter "
+                             "plugged in and can0 up? (CAN Control Panel sets it up.)")
+        sys.exit(1)
     root.mainloop()
