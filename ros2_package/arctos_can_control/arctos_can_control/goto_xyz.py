@@ -51,9 +51,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UNITS = {"in": 0.0254, "mm": 0.001, "m": 1.0}
 IK_KEYS = ["x", "y", "z", "a", "tilt"]
 ALL_KEYS = IK_KEYS + ["roll"]
-# --align keeps the roll below C's roll sensor (roll 0, a few deg wide): moves stop on it, and
-# C's driver will not turn ccw while on it (2026-12-23).
-ALIGN_ROLL_MAX = -4.0
 HOLD = {"y", "z", "a", "tilt"}             # gravity-loaded: leave coils on
 SPEED = {"x": 10, "y": 20, "z": 10, "a": 10, "tilt": 10}
 ORDERS = [
@@ -152,7 +149,6 @@ def align(m, tip, target, q0, qt, axis):
     fingers look the same half a turn round, so the smaller safe roll move is taken."""
     lo = np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS])
     hi = np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS])
-    hi[ALL_KEYS.index("roll")] = ALIGN_ROLL_MAX
     other = 1 - "xy".index(axis)
 
     def f(v):
@@ -160,7 +156,7 @@ def align(m, tip, target, q0, qt, axis):
         return np.r_[(tip(q) - target) * 10, tip.pointing(q)[:2], tip.jaw_axis(q)[other]]
 
     found = []
-    for r0 in range(-165, -4, 30):
+    for r0 in range(-165, 166, 30):
         v0 = np.clip([qt[k] for k in IK_KEYS] + [r0], lo + 0.01, hi - 0.01)
         v = least_squares(f, v0, bounds=(lo, hi), x_scale=30.0, max_nfev=30).x
         q = dict(zip(ALL_KEYS, (float(u) for u in v)))
@@ -280,8 +276,7 @@ def main():
         sol = align(m, tip, target, q0, sol[1], a.align)
     if sol is None:
         sys.exit("No safe pose puts the tip there" + (" pointing down" if a.down else "")
-                 + (f" with the fingers along {a.align} (the roll must stay off its sensor; "
-                    "try the other axis or a point an inch or two away)" if a.align else "")
+                 + (f" with the fingers along {a.align}" if a.align else "")
                  + ": out of reach, or every solution breaks a soft limit or comes within the "
                  "margins (30 mm of the surface, 15 mm between parts).")
     _, qt, err = sol
