@@ -3391,6 +3391,10 @@ Go moves ran live. The pick and place sequence has only been simulated and dry-r
     \item Clicking near A. At rest A was still: enabled, no error, no stall. \textbf{C was hunting while holding}
     (0.13\textdegree{} swing, up to 5.7\textdegree{} at the motor shaft) and had caught three times driving CW on one move,
     so C is the likely source. Turning its coils off and on only partly calmed it (0.09\textdegree).
+    \item \textbf{C jammed while putting an object back.} Going CW it repeatedly stalled near raw $-88{,}290$ (that
+    day's wrist zero), also at speed 8 and after a coil reset. Going CCW it stalled once at $-81{,}420$. The object was
+    set down within about 0.1\,in by the model, and the gripper opened. The arm then lifted on Y and Z alone and
+    went home without a catch. Something physical is suspected.
     \item STOP in the app left the positions untrusted, so Home was refused. The app now records them after a STOP
     if they were trusted before it and the joints are still.
 \end{itemize}
@@ -3400,7 +3404,7 @@ Go moves ran live. The pick and place sequence has only been simulated and dry-r
     \item Free disk space (\texttt{sudo apt clean}), then enlarge the VM disk.
     \item Check the CAN and USB cables have slack for the full base swing.
     \item Home every joint with its sensors. Check by eye that the upper arm is vertical.
-    \item C hunts and catches driving CW, and probably makes the clicking: check its belt, pulley and motor. Then move C, Y and A one at a time and listen.
+    \item \textbf{Before homing the wrist or any pickup:} C jams and hunts, and probably makes the clicking. Power off, check its belt, pulley, set screw and motor plug. Then move C, Y and A one at a time and listen.
     \item Measure the fingertip height against the app at 5\,in, then 3\,in.
     \item First live Pick + Home, then Pick + Place, with a piece that can be dropped.
     \item Print and fit the TPU fingers; re-check the open and close angles.
