@@ -51,7 +51,7 @@
 
 \title{Arctos Robotic Arm CAN Bus \& ROS~2 Integration \\ \large Engineering Log}
 \author{Bench log --- Arctos CAN integration}
-\date{Last updated 2026-09-03}
+\date{Last updated 2026-12-23}
 
 \begin{document}
 
@@ -3335,6 +3335,74 @@ still set by Y. Checked offline only.
     \item First live test of \texttt{motion.py}: small moves first.
     \item Then \texttt{goto\_xyz.py X Y Z [--down]}.
 \end{itemize}
+
+\section{2026-12-23 --- Rewired arm re-homed, a go-to app, and pick and place (not yet run live)}
+
+\subsection{Computer}
+The VM disk was full (152\,MB free) and four git objects from the last 12-22 commit were empty, as was
+\texttt{media/README.md}. All were restored from GitHub; \texttt{git fsck} is clean. Likely cause, not
+proven: the VM switched off without a shutdown, or the full disk. At the end of the day 588\,MB was free.
+(2026-12-22 has no entry here; see its commits.)
+
+\subsection{Goal change}
+The owner dropped the pen writing. The goal is now picking and placing pieces. The marker is off the
+gripper, so \texttt{PEN\_LENGTH\_M} is 0.
+
+\subsection{Homing}
+\begin{itemize}
+    \item After the rewiring all six drivers and the gripper answered every query.
+    \item \textbf{Y's first zero was about 20\textdegree{} off} (the owner saw it). Its sensor tripped 5\textdegree{}
+    into the search instead of about 45\textdegree. Approached again slowly, the trip repeated within
+    0.06\textdegree{}, and the zero from there looked right. Suspected, not proven: gear slip on the return
+    at speed 25. Y's fast homing moves now run at 15.
+    \item The wrist search ran about 198\textdegree{} and then 220\textdegree{} (real) without a trip. The down-tilt sensor
+    worked in a later run (about 106\textdegree), so the wrist was probably blocked, or its belts skipped, while Y was
+    wrong. The search is now capped near the distance between the two tilt sensors.
+    \item Script wrist degrees are motor-scale: multiply by 2.788 for real tilt.
+    \item X, Y, Z and A homed side by side took 136\,s.
+\end{itemize}
+
+\subsection{C's roll sensor no longer stops moves}
+Turning the gripper to line up its fingers takes the roll through C's once-per-turn sensor. Moves stopped
+there, and C's driver also refused to turn CCW on it. The sensor is a homing mark, not a limit, so
+\texttt{motion.py} ignores it, and \textbf{EndLimit was turned off on C's driver} (\texttt{0x90}, read back
+with \texttt{00 90}). B keeps its limits: both tilt sensors report there. Rolled across the sensor both ways
+live, with no stops.
+
+\subsection{Arctos Go-To app}
+\texttt{gui/goto\_panel.py}, with an icon on the desktop:
+\begin{itemize}
+    \item Z is inches above the table; X and Y are from the base. The gripper always points down, with the
+    fingers along X or Y.
+    \item A start below 5\,in rises straight up first; a low target is reached from 5\,in straight above.
+    \item Pick + Home, Place + Home, and Pick + Place between any two spots (\texttt{pick\_place.py}).
+    \item Y's speed cap went from 25 to 30 at the owner's request. Earlier tests had it slipping above 25.
+\end{itemize}
+Go moves ran live. The pick and place sequence has only been simulated and dry-run.
+
+\subsection{Incidents}
+\begin{itemize}
+    \item \textbf{The CAN adapter dropped off USB during a 220\textdegree{} base swing.} The drivers keep running a move
+    they already have, so only the power switch can stop the arm then. The owner fixed the wires. The drivers
+    lost power too; the wrist was re-homed, and X, Y, Z and A were accepted by eye.
+    \item X jammed on the way home because the arm was too low (owner). Its sensor then showed its zero
+    33\textdegree{} off, and X was re-homed.
+    \item The fingertips were lower than the 2.00\,in the app showed. Not measured, not corrected.
+    \item Clicking near A. At rest A was still: enabled, no error, no stall. Cause unknown.
+\end{itemize}
+
+\subsection{To do, 2026-12-24}
+\begin{enumerate}
+    \item Free disk space (\texttt{sudo apt clean}), then enlarge the VM disk.
+    \item Check the CAN and USB cables have slack for the full base swing.
+    \item Home every joint with its sensors. Check by eye that the upper arm is vertical.
+    \item Find the clicking: Y back to 25, then move Y, the wrist and A one at a time, up high, and listen.
+    \item Measure the fingertip height against the app at 5\,in, then 3\,in.
+    \item First live Pick + Home, then Pick + Place, with a piece that can be dropped.
+    \item Print and fit the TPU fingers; re-check the open and close angles.
+    \item Measure the pin, the rack (slots, spacing, position) and the engraver, then model them.
+    \item Make \texttt{home\_all.py} stop and ask when a sensor trips far from where it is expected.
+\end{enumerate}
 
 \newpage
 \appendix
