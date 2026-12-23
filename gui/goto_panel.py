@@ -40,6 +40,7 @@ class Panel:
         self.root = root
         root.title("Arctos Go-To")
         self.proc = None
+        self.trusted_start = False
         self.lines = queue.Queue()
         self.bus = can.interface.Bus(channel="can0", interface="socketcan")
         self.model = s.model()
@@ -206,6 +207,8 @@ class Panel:
             return
         self.write("$ " + (" ".join(os.path.basename(c) if c.endswith(".py") else c for c in cmd[2:])
                            if "-c" not in cmd else what))
+        raw = self.read_raw()
+        self.trusted_start = raw is not None and s.trust_problem(raw) is None
         self.proc = subprocess.Popen(cmd, cwd=PKG, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, bufsize=1, start_new_session=True)
         self.busy(True, what)
@@ -281,7 +284,22 @@ class Panel:
                 pass
             time.sleep(0.05)
             self.stop_joints()       # in case it had just sent its next move
+            if self.trusted_start:
+                self.root.after(700, self.keep_position)
         self.write("*** STOP: 0xF7 sent to every joint")
+
+    def keep_position(self):
+        """After STOP: the killed move could not record where it ended. The drivers kept
+        counting, so if the positions were trusted when it began and every joint now sits
+        still (C may hunt a little), they still are."""
+        a = self.read_raw()
+        time.sleep(0.3)
+        b = self.read_raw()
+        if a and b and all(abs(a[k] - b[k]) < 0.3 * s.cpd(k) for k in a):
+            s.record(b, "stopped from the go-to app")
+            self.write("Position kept: you can move again from here.")
+        else:
+            self.write("Position not kept (a joint is still moving or not answering): press STOP again, or re-home.")
 
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
