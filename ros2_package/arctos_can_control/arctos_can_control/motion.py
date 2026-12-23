@@ -33,7 +33,9 @@ from joint_move import JOINTS, io_mask
 
 USTEP_REV = 3200
 ACCEL = 2
-SPEED_CAP = {"x": 40, "y": 25, "z": 40, "a": 40, "b": 40, "c": 40}
+# y: 30 at the owner's request (2026-12-23). Earlier tests had its gears slipping above 25,
+# which the encoder cannot see: if heights come out wrong after moves, go back to 25.
+SPEED_CAP = {"x": 40, "y": 30, "z": 40, "a": 40, "b": 40, "c": 40}
 HOLD = {"y", "z", "a", "b", "c"}
 # A motor is "behind" if it trails its own planned position by more than this
 # (joint degrees on its own scale): the planned position assumes instant speed, so

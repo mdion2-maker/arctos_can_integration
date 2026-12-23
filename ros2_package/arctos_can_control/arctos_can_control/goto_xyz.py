@@ -7,6 +7,12 @@
     python3 goto_xyz.py 0 15 4 --down          # gripper pointing straight down, to grab
     python3 goto_xyz.py 0 15 4 --align x       # straight down, fingers side by side along x (or y)
 
+    python3 goto_xyz.py --home                 # back to the zeros, roll as parked
+
+Lift first: if the tip starts lower than 5 in above the table, it goes straight up to
+5 in before anything else. A target lower than 5 in is reached from 5 in straight above
+it, coming straight down. Over the same spot, it just goes straight up or down.
+
 Base frame (the URDF's base_link): origin on the table under X's axis, +x toward X's
 motor, +y to the arm's left seen from behind, +z up. The tip is the far end of the
 jaws (the point furthest along +x at the zero pose).
@@ -25,7 +31,7 @@ How it works:
   4. Shows the plan and asks before moving (--yes skips that). Every move is checked
      again just before it runs, stops on endstops, stalls, lag and soft limits, and
      records the result. Y, Z, A and the wrist end with their coils ON (holding).
-     Speed caps: Y 25 (its gears slip above that), the others 40.
+     Speed caps: motion.SPEED_CAP.
 
 The tip is placed to within about 2 mm in the model. On the real arm, expect
 errors of a few mm to a cm or more: the zeros were set by eye, the URDF is the CAD,
@@ -51,6 +57,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UNITS = {"in": 0.0254, "mm": 0.001, "m": 1.0}
 IK_KEYS = ["x", "y", "z", "a", "tilt"]
 ALL_KEYS = IK_KEYS + ["roll"]
+LIFT_CLEAR_M = 5.0 * 0.0254                # above the table: lower starts lift to here first
+LIFT_DRIFT_M = 0.1 * 0.0254                # how far the lift may stray sideways
+HOME_ROLL = -5.0 * s.ROLL_PER_SCALE_DEG    # where home_all parks the roll
 HOLD = {"y", "z", "a", "tilt"}             # gravity-loaded: leave coils on
 SPEED = {"x": 10, "y": 20, "z": 10, "a": 10, "tilt": 10}
 ORDERS = [
@@ -170,6 +179,70 @@ def align(m, tip, target, q0, qt, axis):
     return None
 
 
+def plus(raw, deltas):
+    return {k: raw[k] + deltas.get(k, 0) for k in raw}
+
+
+def lift_plan(m, tip, raw0, top_z):
+    """Straight up from raw0 to top_z (base frame), same gripper direction, as short moves
+    whose real path (each motor at its own whole-number speed) stays within LIFT_DRIFT_M of
+    vertical. -> (list of raw deltas, raw at the end). Stops lower if out of reach."""
+    q0 = s.raw_to_q(raw0)
+    p0 = tip(q0)
+    R0 = m.link_tfs(q0)["Link_6_1"][:3, :3]
+    lo = np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS])
+    hi = np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS])
+
+    def pose(z, start):
+        want = np.array([p0[0], p0[1], z])
+        v0 = np.clip([start[k] for k in ALL_KEYS], lo + 0.001, hi - 0.001)
+
+        def f(v):
+            T = m.link_tfs(dict(zip(ALL_KEYS, v)))["Link_6_1"]
+            return np.r_[((T @ tip.local)[:3] - want) * 10, (T[:3, :3] @ R0.T - np.eye(3)).ravel(),
+                         (v - v0) * 2e-5]          # last: no needless A/roll trade-offs
+
+        q = dict(zip(ALL_KEYS, (float(u) for u in least_squares(
+            f, v0, bounds=(lo, hi), x_scale=10.0, max_nfev=40).x)))
+        R = m.link_tfs(q)["Link_6_1"][:3, :3]
+        ok = np.linalg.norm(tip(q) - want) < 0.001 and (np.trace(R @ R0.T) - 1) / 2 > math.cos(math.radians(1.5))
+        return q if ok else None
+
+    def straight(raw, q, step):
+        """Deltas for one rise of `step`, or None if it is unreachable, unsafe or not vertical."""
+        q1 = pose(tip(q)[2] + step, q)
+        if q1 is None:
+            return None
+        d = {k: int(round(v)) for k, v in motion.deltas_for(q, q1).items() if abs(v) >= 20}
+        if not d:
+            return None
+        path = motion.timed_path(raw, d, motion.plan_speeds(d)[0])
+        pts = np.array([tip(s.raw_to_q(r)) for r in path])
+        if np.hypot(pts[:, 0] - p0[0], pts[:, 1] - p0[1]).max() > LIFT_DRIFT_M:
+            return None
+        try:
+            m.check_configs(path)
+        except s.Unsafe:
+            return None
+        return d
+
+    raw, moves = dict(raw0), []
+    while len(moves) < 40:
+        q = s.raw_to_q(raw)
+        left = top_z - tip(q)[2]
+        if left < 0.002:
+            break
+        for step in (left, left / 2, left / 4, 0.010, 0.005):      # the longest that stays vertical
+            d = straight(raw, q, step) if 0.002 <= step <= left else None
+            if d:
+                break
+        if not d:
+            break
+        moves.append(d)
+        raw = plus(raw, d)
+    return moves, raw
+
+
 def leg(raw, key, dq):
     """One planned move: new raw, and the script command for it."""
     r = dict(raw)
@@ -232,9 +305,9 @@ def plan(m, raw0, qt):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("x", type=float)
-    ap.add_argument("y", type=float)
-    ap.add_argument("z", type=float)
+    ap.add_argument("x", type=float, nargs="?")
+    ap.add_argument("y", type=float, nargs="?")
+    ap.add_argument("z", type=float, nargs="?")
     ap.add_argument("--units", choices=sorted(UNITS), default="in")
     ap.add_argument("--yes", action="store_true", help="do not ask before moving")
     ap.add_argument("--dry-run", action="store_true", help="plan and check only")
@@ -242,6 +315,7 @@ def main():
                     help="one joint at a time instead of all together")
     ap.add_argument("--down", action="store_true",
                     help="point the gripper straight down (within 2 deg), e.g. to grab from above")
+    ap.add_argument("--home", action="store_true", help="go to the zeros instead of a point")
     ap.add_argument("--align", choices=["x", "y"],
                     help="point straight down with the two fingers side by side along this base axis")
     ap.add_argument("--touch", action="store_true",
@@ -250,12 +324,18 @@ def main():
     a = ap.parse_args()
     if a.align:
         a.down = True
+    if not a.home and a.z is None:
+        ap.error("give x y z, or --home")
     if a.touch:
         s.PEN_MARGIN = s.PEN_TOUCH_MARGIN
-    target = np.array([a.x, a.y, a.z]) * UNITS[a.units]
-
     m = s.model()
     tip = Tip(m)
+    if a.home:
+        q_home = dict({k: 0.0 for k in IK_KEYS}, roll=HOME_ROLL)
+        target = tip(q_home)
+        a.x, a.y, a.z = target / UNITS[a.units]
+    else:
+        target = np.array([a.x, a.y, a.z]) * UNITS[a.units]
     bus = can.interface.Bus(channel="can0", interface="socketcan")
     try:
         raw0 = s.read_all(bus, query)
@@ -271,7 +351,23 @@ def main():
     print(f"target:   x {a.x:.2f}  y {a.y:.2f}  z {a.z:.2f} {a.units}")
 
     print("solving ...", flush=True)
-    sol = solve(m, tip, target, q0, a.down)
+    raw_live, lift = raw0, []
+    top = s.model().floor_z + LIFT_CLEAR_M
+    over_it = (np.hypot(*(target - now)[:2]) < 0.0025 and not a.home
+               and (not a.down or tip.down_error_deg(q0) < 2.0)
+               and (not a.align or tip.align_error_deg(q0, a.align) < 2.0))
+    if over_it:                        # straight up or down over the same spot
+        top = max(now[2], target[2])
+    if now[2] < top - 0.002:
+        lift, raw0 = lift_plan(m, tip, raw0, top)
+        q0 = s.raw_to_q(raw0)
+        h = (tip(q0)[2] - m.floor_z) / 0.0254
+        print(f"lift:     straight up first, to {h:.1f} in above the table ({len(lift)} short moves)"
+              + ("" if h > (top - m.floor_z) / 0.0254 - 0.1 else "  -- that is as high as it can go from here"))
+    if a.home:
+        sol = (0.0, q_home, 0.0)
+    else:
+        sol = solve(m, tip, target, q0, a.down)
     if sol is not None and a.align:
         sol = align(m, tip, target, q0, sol[1], a.align)
     if sol is None:
@@ -287,9 +383,39 @@ def main():
     if a.align:
         print(f"fingers:  side by side along {a.align} (within {tip.align_error_deg(qt, a.align):.1f} deg)")
 
-    if all(abs(v) < 20 for v in motion.deltas_for(q0, qt).values()):
+    if not lift and all(abs(v) < 20 for v in motion.deltas_for(q0, qt).values()):
         print("already there: nothing to move.")
         return
+    # A low target is reached from straight above: plan the rise from it, then run it backwards.
+    lower = []
+    if not a.home and target[2] < top - 0.002:
+        ups, raw_above = lift_plan(m, tip, plus(raw0, motion.deltas_for(q0, qt)), top)
+        r = raw_above
+        for d in reversed(ups):
+            d = {k: -v for k, v in d.items()}
+            try:
+                m.check_configs(motion.timed_path(r, d, motion.plan_speeds(d)[0]))
+            except s.Unsafe as e:
+                sys.exit(f"Coming straight down onto that point is not safe: {e}")
+            lower.append(d)
+            r = plus(r, d)
+        qt = s.raw_to_q(raw_above)
+        h = (tip(qt)[2] - m.floor_z) / 0.0254
+        print(f"approach: from {h:.1f} in above the table, then straight down ({len(lower)} short moves)")
+
+    def straight_moves(raw, moves, what):
+        want = dict(raw)
+        for i, d in enumerate(moves, 1):
+            want = plus(want, d)
+            live = s.read_all(bus, query)
+            motion.move_together(bus, {k: want[k] - live[k] for k in want}, label=f"  {what} {i}/{len(moves)}: ")
+
+    def do_lift():
+        straight_moves(raw_live, lift, "lift")
+
+    def do_lower():
+        straight_moves(raw_above if lower else {}, lower, "down")
+
     together = None
     if not a.sequential:
         d_all = motion.deltas_for(q0, qt)
@@ -299,8 +425,11 @@ def main():
         except s.Unsafe as e:
             print(f"all-together path not safe ({e}); planning one joint at a time")
     if together is not None:
-        sp, t_exp = motion.plan_speeds({k: v for k, v in together.items() if abs(v) >= 20})
-        print(f"moves: all joints together, about {t_exp:.1f}s of motion")
+        t_exp = 0.0
+        for d in [*lift, together, *lower]:
+            d = {k: v for k, v in d.items() if abs(v) >= 20}
+            t_exp += motion.plan_speeds(d)[1] if d else 0.0      # nothing to do: already above it
+        print(f"moves: all joints together, about {t_exp:.0f}s of motion in all")
         if a.dry_run:
             print("DRY RUN: nothing moved.")
             return
@@ -309,7 +438,9 @@ def main():
             return
         bus = can.interface.Bus(channel="can0", interface="socketcan")
         try:
-            motion.move_together(bus, together, label="  ")
+            do_lift()
+            motion.move_together(bus, motion.deltas_for(s.raw_to_q(s.read_all(bus, query)), qt), label="  ")
+            do_lower()
             fin = tip(s.raw_to_q(s.read_all(bus, query)))
         except (s.Unsafe, motion.MoveError) as e:
             sys.exit(f"STOPPED: {e}")
@@ -335,6 +466,10 @@ def main():
         return
     bus = can.interface.Bus(channel="can0", interface="socketcan")
     try:
+        try:
+            do_lift()
+        except (s.Unsafe, motion.MoveError) as e:
+            sys.exit(f"STOPPED during the lift ({e}). Nothing after it was run.")
         for k, dq, cmd in steps:
             now = s.raw_to_q(s.read_all(bus, query))
             nxt = dict(now)
@@ -343,6 +478,10 @@ def main():
                 motion.move_together(bus, motion.deltas_for(now, nxt), label=f"  {k}: ")
             except (s.Unsafe, motion.MoveError) as e:
                 sys.exit(f"STOPPED at the {k} move ({e}). The rest were not run.")
+        try:
+            do_lower()
+        except (s.Unsafe, motion.MoveError) as e:
+            sys.exit(f"STOPPED while coming down ({e}).")
     finally:
         bus.shutdown()
     bus = can.interface.Bus(channel="can0", interface="socketcan")

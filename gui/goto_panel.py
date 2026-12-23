@@ -9,6 +9,7 @@ while a move runs.
 
     python3 gui/goto_panel.py
 """
+import math
 import os
 import queue
 import signal
@@ -46,8 +47,8 @@ class Panel:
 
         # Same look as the CAN Control Panel: photo and leaf buttons on the left 3/8,
         # beige side with a black rounded log on the right.
-        root.minsize(940, 560)
-        root.geometry("980x600")
+        root.minsize(1140, 770)
+        root.geometry("1160x800")
         self.canvas = tk.Canvas(root, highlightthickness=0, bg=look.BEIGE_BG)
         self.canvas.pack(fill="both", expand=True)
         self._bg_photo = self._bg_id = self._resize_job = None
@@ -69,7 +70,11 @@ class Panel:
         self.home_btn = leaf("Home (zeros)", self.home)
         self.open_btn = leaf("Open Gripper", lambda: self.grip("open"))
         self.close_btn = leaf("Close Gripper", lambda: self.grip("close"))
-        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.home_btn, self.open_btn, self.close_btn]
+        self.pick_btn = leaf("Pick + Home", lambda: self.pick_place(pick=True))
+        self.place_btn = leaf("Place + Home", lambda: self.pick_place(place=True))
+        self.both_btn = leaf("Pick + Place", lambda: self.pick_place(pick=True, place=True))
+        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.home_btn, self.pick_btn,
+                       self.place_btn, self.both_btn, self.open_btn, self.close_btn]
         self.credit = self.canvas.create_text(0, 0, anchor="se", text="Photo by Annie Spratt on Unsplash",
                                               fill=look.TEXT_CREAM, font=("sans-serif", 8))
 
@@ -78,30 +83,10 @@ class Panel:
         self.top.columnconfigure(0, weight=1)
         tgt = tk.Frame(self.top, bg=look.BEIGE_BG)
         tgt.grid(row=0, column=0, sticky="w")
-        self.vars = {}
-        for i, k in enumerate(("x", "y", "z")):
-            tk.Label(tgt, text=k.upper(), bg=look.BEIGE_BG, fg=look.TITLE_BROWN,
-                     font=("sans-serif", 14, "bold")).grid(row=0, column=2 * i, padx=(0 if i == 0 else 12, 5))
-            v = tk.StringVar()      # blank: no move until a target is typed
-            e = tk.Entry(tgt, textvariable=v, width=6, font=("sans-serif", 14), justify="center",
-                         bg="white", fg=look.TITLE_BROWN, insertbackground=look.TITLE_BROWN, relief="flat",
-                         highlightthickness=2, highlightbackground=look.LEAF_GREEN_LIGHT,
-                         highlightcolor=look.LEAF_GREEN)
-            e.grid(row=0, column=2 * i + 1, ipady=4)
-            e.bind("<Return>", lambda _e: self.go())
-            self.vars[k] = v
-        # The gripper always points straight down; pick which way the two fingers line up.
-        row = tk.Frame(tgt, bg=look.BEIGE_BG)
-        row.grid(row=1, column=0, columnspan=6, sticky="w", pady=(8, 0))
-        tk.Label(row, text="Fingers along", bg=look.BEIGE_BG, fg=look.TITLE_BROWN,
-                 font=look.SMALL_BUTTON_FONT).pack(side="left", padx=(0, 8))
-        self.align = tk.StringVar(value="x")
-        for k in ("x", "y"):
-            tk.Radiobutton(row, text=f"{k.upper()} axis", variable=self.align, value=k, indicatoron=False,
-                           width=8, font=look.SMALL_BUTTON_FONT, bg=look.LEAF_GREEN_DISABLED, fg="white",
-                           selectcolor=look.LEAF_GREEN, activebackground=look.LEAF_GREEN_LIGHT,
-                           activeforeground="white", relief="flat", offrelief="flat", bd=0,
-                           highlightthickness=0, pady=4).pack(side="left", padx=(0, 4))
+        # Two spots: the target (Go, and where a piece is picked) and where a piece is set
+        # down. The gripper always points straight down; the axis is the fingers' line.
+        self.vars, self.align = self.spot_row(tgt, 0, "Target / pick")
+        self.place_vars, self.place_align = self.spot_row(tgt, 1, "Place at")
         # STOP stays red and always active: it must not blend in with the leaves.
         tk.Button(self.top, text="STOP", command=self.stop, bg="#c62828", fg="white",
                   activebackground="#8e0000", activeforeground="white", relief="flat",
@@ -128,6 +113,31 @@ class Panel:
         root.after(200, self.poll)
         root.after(100, self.drain)
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def spot_row(self, parent, row, title):
+        tk.Label(parent, text=title, bg=look.BEIGE_BG, fg=look.TITLE_BROWN, font=look.SMALL_BUTTON_FONT,
+                 anchor="w", width=12).grid(row=row, column=0, sticky="w", pady=3)
+        cells = {}
+        for i, k in enumerate(("x", "y", "z")):
+            tk.Label(parent, text=k.upper(), bg=look.BEIGE_BG, fg=look.TITLE_BROWN,
+                     font=("sans-serif", 13, "bold")).grid(row=row, column=2 * i + 1, padx=(0 if i == 0 else 8, 4))
+            v = tk.StringVar()      # blank: no move until a target is typed
+            e = tk.Entry(parent, textvariable=v, width=5, font=("sans-serif", 13), justify="center",
+                         bg="white", fg=look.TITLE_BROWN, insertbackground=look.TITLE_BROWN, relief="flat",
+                         highlightthickness=2, highlightbackground=look.LEAF_GREEN_LIGHT,
+                         highlightcolor=look.LEAF_GREEN)
+            e.grid(row=row, column=2 * i + 2, ipady=3)
+            if row == 0:
+                e.bind("<Return>", lambda _e: self.go())
+            cells[k] = v
+        align = tk.StringVar(value="x")
+        for i, k in enumerate(("x", "y")):
+            tk.Radiobutton(parent, text=f"{k.upper()} axis", variable=align, value=k, indicatoron=False,
+                           width=6, font=look.SMALL_BUTTON_FONT, bg=look.LEAF_GREEN_DISABLED, fg="white",
+                           selectcolor=look.LEAF_GREEN, activebackground=look.LEAF_GREEN_LIGHT,
+                           activeforeground="white", relief="flat", offrelief="flat", bd=0,
+                           highlightthickness=0, pady=4).grid(row=row, column=7 + i, padx=(8 if i == 0 else 3, 0))
+        return cells, align
 
     # --- layout ---------------------------------------------------------------
     def _on_resize(self, event):
@@ -208,31 +218,46 @@ class Panel:
 
         threading.Thread(target=reader, args=(self.proc,), daemon=True).start()
 
-    def go(self, dry=False):
+    def spot(self, cells, align, name):
+        """A typed spot -> ["x", "y", "z from the base", axis], or None (and says why)."""
         try:
-            x, y, z = (float(self.vars[k].get()) for k in ("x", "y", "z"))
+            x, y, z = (float(cells[k].get()) for k in ("x", "y", "z"))
+            if not all(math.isfinite(v) for v in (x, y, z)):
+                raise ValueError
         except ValueError:
-            self.write("x, y and z must be numbers (inches)")
-            return
+            self.write(f"{name}: x, y and z must be numbers (inches)")
+            return None
+        if math.hypot(x, y) < 6:
+            self.write("Note: X 0, Y 0 is the middle of the arm's own base; the gripper cannot reach that close in.")
         base_z = round(z + TABLE_Z, 4)
-        self.write(f"Target: {z:g} in above the table (z {base_z:g} from the base, as the lines below show it)")
-        cmd = [sys.executable, "-u", os.path.join(PKG, "goto_xyz.py"), str(x), str(y), str(base_z)]
-        cmd += ["--align", self.align.get()]      # straight down, fingers along x or y
-        cmd.append("--dry-run" if dry else "--yes")
-        self.run(cmd, ("planning" if dry else "moving") + f" to ({x:g}, {y:g}), {z:g} in above the table")
+        self.write(f"{name}: ({x:g}, {y:g}), {z:g} in above the table (z {base_z:g} from the base, as the lines "
+                   f"below show it), fingers along {align.get()}")
+        return [str(x), str(y), str(base_z), align.get()]
+
+    def go(self, dry=False):
+        t = self.spot(self.vars, self.align, "Target")
+        if t:
+            self.run([sys.executable, "-u", os.path.join(PKG, "goto_xyz.py"), *t[:3], "--align", t[3],
+                      "--dry-run" if dry else "--yes"], "planning" if dry else "moving to the target")
+
+    def pick_place(self, pick=False, place=False):
+        # Place + Home sets down at "Place at"; it assumes the gripper already holds the piece.
+        cmd = [sys.executable, "-u", os.path.join(PKG, "pick_place.py")]
+        if pick:
+            t = self.spot(self.vars, self.align, "Pick")
+            if t is None:
+                return
+            cmd += ["--pick", *t]
+        if place:
+            t = self.spot(self.place_vars, self.place_align, "Place")
+            if t is None:
+                return
+            cmd += ["--place", *t]
+        self.run(cmd, "picking and placing" if pick and place else "picking, then home" if pick
+                 else "placing, then home")
 
     def home(self):
-        code = ("import can, arm_safety as s, motion\n"
-                "bus = can.interface.Bus(channel='can0', interface='socketcan')\n"
-                "try:\n"
-                "    q0 = s.raw_to_q(s.read_all(bus, motion.query))\n"
-                "    q1 = {k: 0.0 for k in q0}; q1['roll'] = -5.0 * s.ROLL_PER_SCALE_DEG\n"   # roll as home_all parks it
-                "    motion.move_together(bus, motion.deltas_for(q0, q1), label='home: ')\n"
-                "except (s.Unsafe, motion.MoveError) as e:\n"
-                "    raise SystemExit(f'STOPPED: {e}')\n"
-                "finally:\n"
-                "    bus.shutdown()\n")
-        self.run([sys.executable, "-u", "-c", code], "moving home")
+        self.run([sys.executable, "-u", os.path.join(PKG, "goto_xyz.py"), "--home", "--yes"], "moving home")
 
     def grip(self, what):
         code = ("import sys, pick\n"
@@ -241,16 +266,21 @@ class Panel:
         self.run([sys.executable, "-u", "-c", code, what],
                  "opening the gripper" if what == "open" else "closing the gripper")
 
-    def stop(self):
+    def stop_joints(self):
         for _ in range(2):
             for i in range(1, 7):
                 self.bus.send(can.Message(arbitration_id=i, data=[0xF7, (i + 0xF7) & 0xFF], is_extended_id=False))
             time.sleep(0.02)
+
+    def stop(self):
+        self.stop_joints()
         if self.proc is not None and self.proc.poll() is None:
             try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+                os.killpg(self.proc.pid, signal.SIGKILL)     # the whole sequence, at once
             except ProcessLookupError:
                 pass
+            time.sleep(0.05)
+            self.stop_joints()       # in case it had just sent its next move
         self.write("*** STOP: 0xF7 sent to every joint")
 
     def close(self):
