@@ -20,7 +20,7 @@ import can
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPEN = [0x04]
-CLOSE = [0x01, 103]       # 100 closes onto the stop; 103 rests (firmware/arctos_gripper/README.md)
+CLOSE = [0x01, 100]       # the firmware's limit: the tightest it goes (was 103; owner, 2026-12-24)
 
 
 def gripper(cmd, wait=1.5):

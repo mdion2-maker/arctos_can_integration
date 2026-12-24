@@ -1,82 +1,264 @@
 #!/usr/bin/env python3
-"""Pick a piece up and/or set it down, then go home.
+"""Every move the go-to app makes: planned whole, then run in one go, all joints together.
 
-    python3 pick_place.py --pick X Y Z x                     # open, pick, bring it home
-    python3 pick_place.py --place X Y Z y                    # set down what it holds, go home
-    python3 pick_place.py --pick X Y Z x --place X Y Z y     # pick here, set down there, home
-    ... --dry-run                                            # check the spots, move nothing
+    python3 pick_place.py --go X Y Z x                       # tip to a point, pointing down
+    python3 pick_place.py --pick X Y Z x                     # pick it up, back to Ready
+    python3 pick_place.py --place X Y Z y                    # set down what it holds, back to Ready
+    python3 pick_place.py --pick X Y Z x --place X Y Z y     # pick here, set down there, Ready
+    python3 pick_place.py --ready                            # the Ready pose
+    python3 pick_place.py --home                             # the zeros
+    ... --dry-run                                            # plan, check and time it; move nothing
 
 Inches, base frame (z too); the last letter is the axis the fingers line up along.
-goto_xyz.py does every move with its checks: low spots are reached from 5 in straight
-above and left straight up. Anything that fails ends the run there, so the arm never
-leaves a spot without the gripper answering. The gripper cannot feel whether it holds
-the piece. Set down at the height it was picked at if both surfaces are level.
+
+READY is where picks start and end. Y may not run faster than motion.SPEED_CAP (its gears
+slip), and from the zeros a low spot needs about 70 deg of Y: 57 s on its own. Ready
+has Y already lowered and the base turned to the work area, about 6 in above the table.
+
+Every leg is planned and checked before anything moves:
+  * a tip lower than 5 in above the table goes straight up to 5 in first, and a lower
+    target is reached from 5 in straight above it (goto_xyz.lift_plan);
+  * the rest is one move with all joints together, or two by way of Ready if the direct
+    path is not safe. If neither is safe, nothing moves.
+motion.move_together checks each move again as it starts, retries stalls, and reports
+through notify.py. Anything that fails ends the run there. The gripper cannot feel whether
+it holds the piece. Set down at the height it was picked at if both surfaces are level.
+
+--standby: load everything, then wait for the arguments as one JSON line on stdin. The app
+keeps one of these waiting, so a button does not cost several seconds of start-up.
 """
 import argparse
-import os
-import subprocess
+import json
+import math
 import sys
 import time
 
+import numpy as np
+
+import can
+
+import arm_safety as s
+import goto_xyz as g
+import motion
 import pick
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+IN = 0.0254
+READY = {"x": -244.0, "y": 47.0, "z": 21.0, "a": 0.0, "tilt": -22.0, "roll": 19.0}
+HOME = dict({k: 0.0 for k in g.IK_KEYS}, roll=g.HOME_ROLL)
+GRIP_S = 1.0             # time for the servo to get there
+MOVE_EXTRA_S = 0.9       # starting, speeding up and settling, per move (for the estimate)
 
 
-def goto(*args):
-    rc = subprocess.run([sys.executable, "-u", os.path.join(HERE, "goto_xyz.py"), *args], cwd=HERE).returncode
-    if rc:
-        sys.exit(f"STOPPED: that move did not finish (exit {rc}); nothing after it was run.")
+class Planner:
+    def __init__(self):
+        self.m = s.model()
+        self.tip = g.Tip(self.m)
+        self.top = self.m.floor_z + g.LIFT_CLEAR_M
+
+    def begin(self, raw):
+        self.raw = dict(raw)
+        self.steps = []          # ("move", label, target raw, seconds) or ("grip", name, command, wait)
+
+    def add(self, label, target):
+        d = {k: target[k] - self.raw[k] for k in target if abs(target[k] - self.raw[k]) >= 20}
+        if d:
+            self.steps.append(("move", label, dict(target), motion.plan_speeds(d)[1] + MOVE_EXTRA_S))
+        self.raw = dict(target)
+
+    def grip(self, name, command, wait):
+        self.steps.append(("grip", name, command, wait))
+
+    def seconds(self):
+        return sum(e[3] for e in self.steps)
+
+    def raw_for(self, q):
+        return g.plus(self.raw, motion.deltas_for(s.raw_to_q(self.raw), q))
+
+    def height(self, raw):
+        return (self.tip(s.raw_to_q(raw))[2] - self.m.floor_z) / IN
+
+    def rise(self, top):
+        """Straight up to top, if the tip is lower."""
+        if self.tip(s.raw_to_q(self.raw))[2] < top - 0.002:
+            ups, _ = g.lift_plan(self.m, self.tip, self.raw, top)
+            for i, d in enumerate(ups, 1):
+                self.add(f"up {i}/{len(ups)}", g.plus(self.raw, d))
+            h = self.height(self.raw)
+            if h < (top - self.m.floor_z) / IN - 0.1:
+                print(f"note: straight up only gets to {h:.1f} in above the table from here")
+
+    def path_problem(self, raw, target):
+        d = {k: target[k] - raw[k] for k in target if abs(target[k] - raw[k]) >= 20}
+        try:
+            self.m.check_path(raw, target)
+            if d:
+                self.m.check_configs(motion.timed_path(raw, d, motion.plan_speeds(d)[0]))
+        except s.Unsafe as e:
+            return str(e)
+        return None
+
+    def carry(self, label, target):
+        """All joints together to target, by way of Ready if going straight there is not safe."""
+        why = self.path_problem(self.raw, target)
+        if why is None:
+            self.add(label, target)
+            return
+        via = self.raw_for(READY)
+        why2 = self.path_problem(self.raw, via) or self.path_problem(via, target)
+        if why2:
+            sys.exit(f"No safe path for '{label}', so nothing moved.\n  direct: {why}\n  by way of Ready: {why2}")
+        self.add(label + ", first to Ready", via)
+        self.add(label, target)
+
+    def reach(self, target, axis):
+        """Pose with the tip on target, pointing down, fingers along axis."""
+        q0 = s.raw_to_q(self.raw)
+        lo, hi = s.SOFT_LIMITS["x"]
+        base = math.degrees(math.atan2(target[1], target[0]))
+        for x in sorted((b for b in (base - 360, base, base + 360) if lo <= b <= hi), key=lambda b: abs(b - q0["x"])):
+            sol = g.align(self.m, self.tip, target, q0, dict(READY, x=x), axis)     # quick: a good first guess
+            if sol:
+                return sol[1]
+        sol = g.solve(self.m, self.tip, target, q0, True)                           # slow, thorough
+        sol = sol and g.align(self.m, self.tip, target, q0, sol[1], axis)
+        if not sol:
+            sys.exit(f"No safe pose puts the tip there pointing down with the fingers along {axis}: out of reach, "
+                     "or it breaks a soft limit or a margin (30 mm of the surface, 15 mm between parts). Nothing moved.")
+        return sol[1]
+
+    def spot(self, name, xyz, axis):
+        """To a spot: up if low, across, and straight down onto it if it is low."""
+        target = np.array(xyz) * IN
+        q = s.raw_to_q(self.raw)
+        now = self.tip(q)
+        top = self.top
+        if (np.hypot(*(target - now)[:2]) < 0.0025 and self.tip.down_error_deg(q) < 2.0
+                and self.tip.align_error_deg(q, axis) < 2.0):       # same spot: just up or down
+            top = max(now[2], target[2])
+        self.rise(top)
+        end = self.raw_for(self.reach(target, axis))
+        if target[2] >= top - 0.002:
+            self.carry(f"to {name}", end)
+            return
+        ups, above = g.lift_plan(self.m, self.tip, end, top)
+        downs, r = [], above
+        for d in reversed(ups):
+            r2 = {k: r[k] - d.get(k, 0) for k in r}
+            why = self.path_problem(r, r2)
+            if why:
+                sys.exit(f"Coming straight down onto {name} is not safe, so nothing moved: {why}")
+            downs.append(r2)
+            r = r2
+        if self.height(above) < (top - self.m.floor_z) / IN - 0.1:
+            print(f"note: {name} is approached from {self.height(above):.1f} in above the table, not higher")
+        self.carry(f"over {name}", above)
+        for i, t in enumerate(downs, 1):
+            self.add(f"down {i}/{len(downs)}", t)
+
+    def pose(self, name, q):
+        self.rise(self.top)
+        self.carry(f"to {name}", self.raw_for(q))
 
 
-def grip(cmd, name):
-    print(f"== gripper: {name}", flush=True)
-    a = pick.gripper(cmd)
-    if a is None:
-        sys.exit(f"STOPPED: the gripper did not answer '{name}'.")
-    print(f"gripper {name}: {a} deg", flush=True)
-    time.sleep(1.0)          # let the servo get there
+def execute(steps):
+    bus = can.interface.Bus(channel="can0", interface="socketcan")
+    try:
+        for kind, name, what, wait in steps:
+            if kind == "mark":
+                print(f"== {name}: {time.time() - what['t']:.1f} s", flush=True)
+                what["t"] = time.time()
+            elif kind == "grip":
+                a = pick.gripper(what)
+                if a is None:
+                    sys.exit(f"STOPPED: the gripper did not answer '{name}'. Nothing after it was run.")
+                print(f"gripper {name}: {a} deg", flush=True)
+                time.sleep(wait)
+            else:
+                live = s.read_all(bus, motion.query)
+                motion.move_together(bus, {k: what[k] - live[k] for k in what}, label=f"  {name}: ")
+        return s.read_all(bus, motion.query)
+    except (s.Unsafe, motion.MoveError) as e:
+        sys.exit(f"STOPPED: {e}\nNothing after it was run.")
+    finally:
+        bus.shutdown()
 
 
 def spot(v, ap):
     try:
-        [float(u) for u in v[:3]]
-        assert v[3] in ("x", "y")
-    except (ValueError, AssertionError):
+        xyz = [float(u) for u in v[:3]]
+        if not all(math.isfinite(u) for u in xyz) or v[3] not in ("x", "y"):
+            raise ValueError
+    except ValueError:
         ap.error("a spot is X Y Z and then x or y")
-    return [*v[:3], "--align", v[3]]
+    return xyz, v[3]
 
 
-def main():
+def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--pick", nargs=4, metavar=("X", "Y", "Z", "AXIS"))
-    ap.add_argument("--place", nargs=4, metavar=("X", "Y", "Z", "AXIS"))
+    for name in ("--go", "--pick", "--place"):
+        ap.add_argument(name, nargs=4, metavar=("X", "Y", "Z", "AXIS"))
+    ap.add_argument("--ready", action="store_true")
+    ap.add_argument("--home", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
-    a = ap.parse_args()
-    if not (a.pick or a.place):
-        ap.error("give --pick, --place or both")
-    src = spot(a.pick, ap) if a.pick else None
-    dst = spot(a.place, ap) if a.place else None
-    for name, where in (("pick", src), ("place", dst)):      # refuse before touching anything
-        if where:
-            print(f"== check the {name} spot", flush=True)
-            goto(*where, "--dry-run")
+    a = ap.parse_args(argv)
+    if sum(map(bool, (a.go, a.pick or a.place, a.ready, a.home))) != 1:
+        ap.error("give one of --go, --pick and/or --place, --ready, --home")
+    clock = {"t": time.time()}
+    p = Planner()
+    bus = can.interface.Bus(channel="can0", interface="socketcan")
+    try:
+        raw = s.read_all(bus, motion.query)
+    except s.Unsafe as e:
+        sys.exit(f"STOPPED: {e}")
+    finally:
+        bus.shutdown()
+    why = s.trust_problem(raw)
+    if why:
+        sys.exit(f"positions not trusted: {why}.\n    {s.REMEDY}")
+    p.begin(raw)
+    parts, last = [], 0.0
+
+    def mark(name):
+        nonlocal last
+        parts.append(f"{name} {p.seconds() - last:.0f} s")
+        last = p.seconds()
+        p.steps.append(("mark", name, clock, 0.0))
+
+    if a.go:
+        p.spot("the target", *spot(a.go, ap))
+        mark("go")
+    if a.pick:
+        p.grip("open", pick.OPEN, 0.0)              # it opens on the way there
+        p.spot("the piece", *spot(a.pick, ap))
+        p.grip("closed", pick.CLOSE, GRIP_S)
+        mark("pick")
+    if a.place:
+        p.spot("the place spot", *spot(a.place, ap))
+        p.grip("open", pick.OPEN, GRIP_S)
+        mark("place")
+    if a.pick or a.place or a.ready:
+        p.pose("Ready", READY)
+        mark("to Ready")
+    if a.home:
+        p.pose("home (zeros)", HOME)
+        mark("home")
+    print(f"plan: {', '.join(parts)}  ({sum(e[0] == 'move' for e in p.steps)} moves, all joints together; "
+          f"planned in {time.time() - clock['t']:.1f} s)", flush=True)
     if a.dry_run:
+        print("DRY RUN: nothing moved.")
         return
-    if src:
-        grip(pick.OPEN, "open")
-        print("== go to the piece", flush=True)
-        goto(*src, "--yes")
-        grip(pick.CLOSE, "closed")
-    if dst:
-        print("== carry it to the place spot", flush=True)
-        goto(*dst, "--yes")
-        grip(pick.OPEN, "open")
-    print("== go home", flush=True)
-    goto("--home", "--yes")
-    print("Home. " + ("Check that the piece is where it should be." if dst
-                      else "Check that the piece is in the gripper."), flush=True)
+    raw = execute(p.steps)
+    t = p.tip(s.raw_to_q(raw)) / IN
+    print(f"done. Model says the tip is at x {t[0]:.2f}  y {t[1]:.2f}, {p.height(raw):.2f} in above the table."
+          + (" Check that the piece is where it should be." if a.place
+             else " Check that the piece is in the gripper." if a.pick else ""), flush=True)
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--standby"]:
+        s.model()
+        line = sys.stdin.readline()
+        if line.strip():
+            main(json.loads(line))
+    else:
+        main(sys.argv[1:])

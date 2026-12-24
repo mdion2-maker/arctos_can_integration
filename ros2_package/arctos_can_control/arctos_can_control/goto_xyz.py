@@ -143,8 +143,7 @@ def solve(m, tip, target, q0, down=False):
                     err = float(np.linalg.norm(tip(q) - target))
                     if err > 0.002 or (down and tip.down_error_deg(q) > 2.0):
                         continue
-                    probs, _ = m.evaluate(q)
-                    if probs:
+                    if m.problems(q):
                         continue
                     travel = sum(abs(q[k] - q0[k]) * (0.3 if k == "x" else 1) for k in IK_KEYS)
                     if best is None or travel < best[0]:
@@ -174,7 +173,7 @@ def align(m, tip, target, q0, qt, axis):
             continue
         found.append((sum(abs(q[k] - q0[k]) * (0.3 if k == "x" else 1) for k in ALL_KEYS), q, err))
     for t, q, err in sorted(found, key=lambda e: e[0]):
-        if not m.evaluate(q)[0]:
+        if not m.problems(q):
             return t, q, err
     return None
 

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Arctos go-to panel: type x, y (inches from the base) and z (inches above
-the table) and press Go. goto_xyz.py itself takes z from the base; this converts.
+the table) and press Go. pick_place.py itself takes z from the base; this converts.
 
-Every move runs goto_xyz.py (all joints together, arm_safety's checks); the panel
-adds no way around them. STOP sends 0xF7 to every joint first, then ends the move.
+Every arm move runs pick_place.py (planned whole, all joints together, arm_safety's
+checks); the panel adds no way around them. One copy is kept loaded and waiting, so a
+button starts at once. Picks start and end at the Ready pose, not at the zeros.
+ STOP sends 0xF7 to every joint first, then ends the move.
 The live readout polls positions twice a second (position queries only), and pauses
 while a move runs.
 
     python3 gui/goto_panel.py
 """
+import json
 import math
 import os
 import queue
@@ -32,6 +35,7 @@ import goto_xyz as g  # noqa: E402
 import motion  # noqa: E402
 
 IN = 0.0254
+MOVER = [sys.executable, "-u", os.path.join(PKG, "pick_place.py")]
 TABLE_Z = s.SURFACE_BELOW_BASE_M / IN      # table height in the base frame, inches (-1.75)
 
 
@@ -39,7 +43,7 @@ class Panel:
     def __init__(self, root):
         self.root = root
         root.title("Arctos Go-To")
-        self.proc = None
+        self.proc = self.spare = None
         self.trusted_start = False
         self.lines = queue.Queue()
         self.bus = can.interface.Bus(channel="can0", interface="socketcan")
@@ -62,19 +66,20 @@ class Panel:
                                 fill=look.TITLE_BROWN, font=("sans-serif", 9))
 
         def leaf(text, command):
-            return look.LeafButton(self.canvas, 145, 106, length=190, width=72, stem_len=14, text=text,
+            return look.LeafButton(self.canvas, 145, 106, length=190, width=64, stem_len=14, text=text,
                                    command=command, angle_deg=90, font=look.BUTTON_FONT)
 
         self.go_btn = leaf("Go", self.go)
         self.dry_btn = leaf("Dry Run", lambda: self.go(dry=True))
         self.cur_btn = leaf("Use Current", self.fill_current)
+        self.ready_btn = leaf("Ready", self.ready)
         self.home_btn = leaf("Home (zeros)", self.home)
         self.open_btn = leaf("Open Gripper", lambda: self.grip("open"))
         self.close_btn = leaf("Close Gripper", lambda: self.grip("close"))
-        self.pick_btn = leaf("Pick + Home", lambda: self.pick_place(pick=True))
-        self.place_btn = leaf("Place + Home", lambda: self.pick_place(place=True))
+        self.pick_btn = leaf("Pick + Ready", lambda: self.pick_place(pick=True))
+        self.place_btn = leaf("Place + Ready", lambda: self.pick_place(place=True))
         self.both_btn = leaf("Pick + Place", lambda: self.pick_place(pick=True, place=True))
-        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.home_btn, self.pick_btn,
+        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.ready_btn, self.home_btn, self.pick_btn,
                        self.place_btn, self.both_btn, self.open_btn, self.close_btn]
         self.credit = self.canvas.create_text(0, 0, anchor="se", text="Photo by Annie Spratt on Unsplash",
                                               fill=look.TEXT_CREAM, font=("sans-serif", 8))
@@ -111,6 +116,7 @@ class Panel:
         self.log_win = self.canvas.create_window(0, 0, anchor="nw", window=self.log)
         self.canvas.bind("<Configure>", self._on_resize)
 
+        self.load_spare()
         root.after(200, self.poll)
         root.after(100, self.drain)
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -202,15 +208,34 @@ class Panel:
                 self.vars[k].set(f"{v:.2f}")
 
     # --- actions --------------------------------------------------------------
-    def run(self, cmd, what):
+    def load_spare(self):
+        """Keep one pick_place.py loaded and waiting for its arguments."""
+        if self.spare is None or self.spare.poll() is not None:
+            self.spare = subprocess.Popen([*MOVER, "--standby"], cwd=PKG, stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                          bufsize=1, start_new_session=True)
+
+    def move(self, args, what):
+        self.run([*MOVER, *args], what, args)
+
+    def run(self, cmd, what, move_args=None):
         if self.proc is not None:
             return
         self.write("$ " + (" ".join(os.path.basename(c) if c.endswith(".py") else c for c in cmd[2:])
                            if "-c" not in cmd else what))
         raw = self.read_raw()
         self.trusted_start = raw is not None and s.trust_problem(raw) is None
-        self.proc = subprocess.Popen(cmd, cwd=PKG, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     text=True, bufsize=1, start_new_session=True)
+        if move_args is not None and self.spare is not None and self.spare.poll() is None:
+            try:
+                self.spare.stdin.write(json.dumps(move_args) + "\n")
+                self.spare.stdin.flush()
+                self.proc = self.spare
+            except OSError:              # it died just now: start a fresh one below
+                pass
+            self.spare = None
+        if self.proc is None:
+            self.proc = subprocess.Popen(cmd, cwd=PKG, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         text=True, bufsize=1, start_new_session=True)
         self.busy(True, what)
 
         def reader(p):
@@ -240,27 +265,29 @@ class Panel:
     def go(self, dry=False):
         t = self.spot(self.vars, self.align, "Target")
         if t:
-            self.run([sys.executable, "-u", os.path.join(PKG, "goto_xyz.py"), *t[:3], "--align", t[3],
-                      "--dry-run" if dry else "--yes"], "planning" if dry else "moving to the target")
+            self.move(["--go", *t] + (["--dry-run"] if dry else []), "planning" if dry else "moving to the target")
 
     def pick_place(self, pick=False, place=False):
-        # Place + Home sets down at "Place at"; it assumes the gripper already holds the piece.
-        cmd = [sys.executable, "-u", os.path.join(PKG, "pick_place.py")]
+        # Place + Ready sets down at "Place at"; it assumes the gripper already holds the piece.
+        args = []
         if pick:
             t = self.spot(self.vars, self.align, "Pick")
             if t is None:
                 return
-            cmd += ["--pick", *t]
+            args += ["--pick", *t]
         if place:
             t = self.spot(self.place_vars, self.place_align, "Place")
             if t is None:
                 return
-            cmd += ["--place", *t]
-        self.run(cmd, "picking and placing" if pick and place else "picking, then home" if pick
-                 else "placing, then home")
+            args += ["--place", *t]
+        self.move(args, "picking and placing" if pick and place else "picking, then to Ready" if pick
+                  else "placing, then to Ready")
+
+    def ready(self):
+        self.move(["--ready"], "moving to Ready")
 
     def home(self):
-        self.run([sys.executable, "-u", os.path.join(PKG, "goto_xyz.py"), "--home", "--yes"], "moving home")
+        self.move(["--home"], "moving home")
 
     def grip(self, what):
         code = ("import sys, pick\n"
@@ -304,6 +331,8 @@ class Panel:
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
             self.stop()
+        if self.spare is not None and self.spare.poll() is None:
+            self.spare.kill()            # it is only waiting: nothing is moving
         self.bus.shutdown()
         self.root.destroy()
 
@@ -317,6 +346,7 @@ class Panel:
                     self.write(f"(finished, exit {rc})\n")
                     self.proc = None
                     self.busy(False)
+                    self.load_spare()
                 else:
                     self.write(line)
         except queue.Empty:

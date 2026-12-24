@@ -268,6 +268,7 @@ class Model:
             lo, hi = v.min(0), v.max(0)
             self.corners[k] = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
         self.by_child = {j["child"]: j for j in self.joints}
+        self.fixed_tf = {j["child"]: _tf(j["xyz"], j["rpy"]) for j in self.joints}
         base = self.clouds["base_link"]
         self.floor_z = float(base[:, 2].min()) + SURFACE_BELOW_BASE_M
         self.adjacent = set()
@@ -302,7 +303,7 @@ class Model:
             if link in out:
                 return out[link]
             j = self.by_child[link]
-            T = tf(j["parent"]) @ _tf(j["xyz"], j["rpy"])
+            T = tf(j["parent"]) @ self.fixed_tf[link]
             if j["type"] in ("revolute", "continuous"):
                 T = T @ _axis_rot(j["axis"], jq.get(j["name"], 0.0))
             out[link] = T
@@ -348,7 +349,8 @@ class Model:
         P = np.vstack(pts)
         return P.min(0), P.max(0)
 
-    def _clearances(self, tfs, pairs, cache=None):
+    def _clearances(self, tfs, pairs, cache=None, cap=QUERY_CAP):
+        """{pair: distance}, not measured beyond cap (then at least cap is returned)."""
         out = {}
         cache = {} if cache is None else cache
         boxes = {}
@@ -359,7 +361,7 @@ class Model:
             (alo, ahi), (blo, bhi) = boxes[a], boxes[b]
             gap = np.maximum(0.0, np.maximum(alo - bhi, blo - ahi))
             g = float(np.linalg.norm(gap))
-            if g >= QUERY_CAP:
+            if g >= cap:
                 out[(a, b)] = g          # boxes this far apart: the bodies are at least this far
                 continue
             # query the smaller body against the larger body's tree, in that link's frame
@@ -370,11 +372,17 @@ class Model:
                 cache[other] = self.body_points(tfs, other)
             T = np.linalg.inv(tfs[tree_link])
             P = (T[:3, :3] @ cache[other].T).T + T[:3, 3]
-            d, _ = self.trees[tree_link].query(P, k=1, distance_upper_bound=QUERY_CAP)
-            out[(a, b)] = min(float(d.min()), QUERY_CAP)
+            tree = self.trees[tree_link]
+            # A point outside the tree's box by more than cap is farther than cap from it.
+            P = P[np.all((P >= tree.mins - cap) & (P <= tree.maxes + cap), axis=1)]
+            if not len(P):
+                out[(a, b)] = cap
+                continue
+            d, _ = tree.query(P, k=1, distance_upper_bound=cap)
+            out[(a, b)] = min(float(d.min()), cap)
         return out
 
-    def evaluate(self, q):
+    def evaluate(self, q, cap=QUERY_CAP):
         """-> (list of problems, {name: clearance}) for one configuration."""
         problems = []
         for k, (lo, hi) in SOFT_LIMITS.items():
@@ -396,22 +404,27 @@ class Model:
             clear["pen-surface"] = zmin
             if zmin < PEN_MARGIN:
                 problems.append(("surface", "pen", zmin - PEN_MARGIN))
-        for (a, b), d in self._clearances(tfs, self.pairs, cache).items():
+        for (a, b), d in self._clearances(tfs, self.pairs, cache, cap).items():
             clear[f"{a}-{b}"] = d
             if d < SELF_MARGIN:
                 problems.append(("self", f"{a}-{b}", d - SELF_MARGIN))
         return problems, clear
+
+    def problems(self, q):
+        """evaluate()'s problems, faster: distances between parts are not measured beyond
+        SELF_MARGIN, which cannot change whether one is under it."""
+        return self.evaluate(q, SELF_MARGIN)[0]
 
     def check_configs(self, raws):
         """Raise Unsafe if any configuration in the sequence raws[1:] is unsafe.
 
         Same rule as check_path: a problem present at raws[0] may stay but not get worse.
         """
-        start, _ = self.evaluate(raw_to_q(raws[0]))
+        start = self.problems(raw_to_q(raws[0]))
         allowed = {(p[0], p[1]): p[2] for p in start}
         for i, raw in enumerate(raws[1:], 1):
             q = raw_to_q(raw)
-            probs, _ = self.evaluate(q)
+            probs = self.problems(q)
             for kind, what, sev in probs:
                 key = (kind, what)
                 if key in allowed and sev >= allowed[key] - 1e-3:
@@ -430,13 +443,13 @@ class Model:
         """
         q0, q1 = raw_to_q(raw0), raw_to_q(raw1)
         n = max(1, int(math.ceil(max(abs(q1[k] - q0[k]) for k in q0) / STEP_DEG)))
-        start, _ = self.evaluate(q0)
+        start = self.problems(q0)
         allowed = {(p[0], p[1]): p[2] for p in start}
         for i in range(1, n + 1):
             t = i / n
             raw = {m: raw0[m] + t * (raw1[m] - raw0[m]) for m in raw0}
             q = raw_to_q(raw)
-            probs, _ = self.evaluate(q)
+            probs = self.problems(q)
             for kind, what, sev in probs:
                 key = (kind, what)
                 if key in allowed and sev >= allowed[key] - 1e-3:
