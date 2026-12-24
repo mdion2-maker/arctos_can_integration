@@ -110,8 +110,8 @@ class Planner:
         self.add(label + ", first to Ready", via)
         self.add(label, target)
 
-    def reach(self, target, axis):
-        """Pose with the tip on target, pointing down, fingers along axis."""
+    def quick(self, target, axis):
+        """reach() from a good first guess only: fast, None if that finds nothing."""
         q0 = s.raw_to_q(self.raw)
         lo, hi = s.SOFT_LIMITS["x"]
         base = math.degrees(math.atan2(target[1], target[0]))
@@ -119,11 +119,42 @@ class Planner:
             sol = g.align(self.m, self.tip, target, q0, dict(READY, x=x), axis)     # quick: a good first guess
             if sol:
                 return sol[1]
+        return None
+
+    def suggest(self, target, axis):
+        """The nearest spots that can be reached: lower, higher, or farther out or in."""
+        x, y, z = target / IN
+        h, rad = z - self.m.floor_z / IN, math.hypot(x, y)
+        found = []
+
+        def first(tries):
+            for tx, ty, th in tries:
+                if self.quick(np.array([tx, ty, th + self.m.floor_z / IN]) * IN, axis):
+                    found.append(f"X {tx:.2f}  Y {ty:.2f}  Z {th:.2f}")
+                    return
+
+        first((x, y, h - d) for d in (1, 2, 3, 4, 5, 6) if h - d >= 1.5)
+        if h < 2:
+            first((x, y, h + d) for d in (0.5, 1, 2))
+        out = 1 if rad < 14 else -1
+        first((x * k, y * k, h) for k in ((rad + out * d) / max(rad, 0.1) for d in (0.5, 1, 1.5, 2, 3, 4)))
+        return found
+
+    def reach(self, name, target, axis):
+        """Pose with the tip on target, pointing down, fingers along axis."""
+        q = self.quick(target, axis)
+        if q:
+            return q
+        q0 = s.raw_to_q(self.raw)
         sol = g.solve(self.m, self.tip, target, q0, True)                           # slow, thorough
         sol = sol and g.align(self.m, self.tip, target, q0, sol[1], axis)
         if not sol:
-            sys.exit(f"No safe pose puts the tip there pointing down with the fingers along {axis}: out of reach, "
-                     "or it breaks a soft limit or a margin (30 mm of the surface, 15 mm between parts). Nothing moved.")
+            x, y, z = target / IN
+            near = self.suggest(target, axis)
+            sys.exit(f"NOTHING MOVED: the arm cannot reach {name}, X {x:.2f}  Y {y:.2f}, {z - self.m.floor_z / IN:.2f} in "
+                     f"above the table, pointing down with the fingers along {axis.upper()} (too close, too far, or "
+                     "past a safety limit).\n" + ("Nearest that work (Z above the table):\n  " + "\n  ".join(near)
+                                                if near else "Try another spot, or the other finger axis."))
         return sol[1]
 
     def spot(self, name, xyz, axis):
@@ -136,7 +167,7 @@ class Planner:
                 and self.tip.align_error_deg(q, axis) < 2.0):       # same spot: just up or down
             top = max(now[2], target[2])
         self.rise(top)
-        end = self.raw_for(self.reach(target, axis))
+        end = self.raw_for(self.reach(name, target, axis))
         if target[2] >= top - 0.002:
             self.carry(f"to {name}", end)
             return

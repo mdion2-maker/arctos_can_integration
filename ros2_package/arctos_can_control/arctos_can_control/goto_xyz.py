@@ -62,6 +62,9 @@ LIFT_DRIFT_M = 0.1 * 0.0254                # how far the lift may stray sideways
 # Extra turn for "fingers along x / y", degrees clockwise seen from above, because the real
 # fingers sat that far off the axis (owner, 2026-12-24). Check it again after re-homing the wrist.
 FINGER_TURN_CW_DEG = 2.0
+# Planned poses stay this far inside the soft limits. A pose right on a limit passes the plan
+# but can be refused as the move starts, a hair over (Z at +37.0, 2026-12-24).
+LIMIT_INSET_DEG = 0.5
 HOME_ROLL = -5.0 * s.ROLL_PER_SCALE_DEG    # where home_all parks the roll
 HOLD = {"y", "z", "a", "tilt"}             # gravity-loaded: leave coils on
 SPEED = {"x": 10, "y": 20, "z": 10, "a": 10, "tilt": 10}
@@ -135,7 +138,7 @@ def solve(m, tip, target, q0, down=False):
             for z0 in (q0["z"], -40, 20):
                 for t0 in (q0["tilt"], -30, 15):
                     v0 = [x0, y0, z0, q0["a"], t0]
-                    bounds = [lim[k] for k in IK_KEYS]
+                    bounds = [(lim[k][0] + LIMIT_INSET_DEG, lim[k][1] - LIMIT_INSET_DEG) for k in IK_KEYS]
                     w = np.array([0.2, 1, 1, 1, 0.5]) * 1e-5
 
                     def f(v):
@@ -164,8 +167,8 @@ def align(m, tip, target, q0, qt, axis):
     """From a pointing-down solution qt, turn the roll so the two fingers sit side by side
     along the base's x or y axis, re-fitting all joints so the tip stays on target. The
     fingers look the same half a turn round, so the smaller safe roll move is taken."""
-    lo = np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS])
-    hi = np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS])
+    lo = np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS]) + LIMIT_INSET_DEG
+    hi = np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS]) - LIMIT_INSET_DEG
     line = tip.finger_line(axis)
     across = np.array([-line[1], line[0], 0.0])
 
@@ -202,8 +205,9 @@ def lift_plan(m, tip, raw0, top_z):
     q0 = s.raw_to_q(raw0)
     p0 = tip(q0)
     R0 = m.link_tfs(q0)["Link_6_1"][:3, :3]
-    lo = np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS])
-    hi = np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS])
+    here = np.array([q0[k] for k in ALL_KEYS])         # a start nearer a limit than that is allowed
+    lo = np.minimum(np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS]) + LIMIT_INSET_DEG, here)
+    hi = np.maximum(np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS]) - LIMIT_INSET_DEG, here)
 
     def pose(z, start):
         want = np.array([p0[0], p0[1], z])
