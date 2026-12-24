@@ -38,6 +38,12 @@ IN = 0.0254
 LOG_FILE = os.path.expanduser("~/.arctos_goto.log")     # everything the log shows, with times
 ROW_COLUMNS = 8                 # slots in one tray row, along +y
 ROW_PITCH_IN = 30.7 / 25.4      # from slot to slot (Medic Alert Tray.3mf)
+# Corrections by eye (owner, 2026-12-24). Column: (inches farther in +y, degrees clockwise).
+# The twists needed before that day's roll direction fix (arm_safety.SIGN) are gone with it.
+# 7 and 8 were seen right at the end of that day; 5 and 6 only follow the tray's spacing from them.
+# TODO 1-4 are from before the arm shifted about 3/4 in (cause not found): 4 and 5 now land on nearly
+# the same spot. Check 1-6 by eye before running the row.
+ROW_FIX = {1: (-0.25, 0.0), 5: (-1.25, 0.0), 6: (-1.25, 0.0), 7: (-1.25, 0.0), 8: (-1.25, 0.0)}
 MOVER = [sys.executable, "-u", os.path.join(PKG, "pick_place.py")]
 TABLE_Z = s.SURFACE_BELOW_BASE_M / IN      # table height in the base frame, inches (-1.75)
 
@@ -314,11 +320,14 @@ class Panel:
                 self.end_row("Row finished")
                 return
             x, y, z, axis = row["pick"]
-            y = f"{float(y) + (n - 1) * ROW_PITCH_IN:.3f}"
+            more_y, twist = ROW_FIX.get(n, (0.0, 0.0))
+            y = f"{float(y) + (n - 1) * ROW_PITCH_IN + more_y:.3f}"
             px, py, pz, paxis = row["place"]
             go = messagebox.askyesnocancel(
                 "Practice Row", f"Column {n} of {ROW_COLUMNS}\n\nPick at X {float(x):.2f}  Y {float(y):.2f}, "
-                f"{float(z) - TABLE_Z:.2f} in above the table.\nThen place at X {float(px):.2f}  Y {float(py):.2f}, "
+                f"{float(z) - TABLE_Z:.2f} in above the table"
+                + (f", fingers turned {abs(twist):g} deg {'counter-' if twist < 0 else ''}clockwise" if twist else "") +
+                f".\nThen place at X {float(px):.2f}  Y {float(py):.2f}, "
                 f"{float(pz) - TABLE_Z:.2f} in above the table, where the GRIPPER OPENS and lets go.\n\n"
                 "Is the place spot clear, with something there to take the piece?\n\n"
                 f"Yes: do column {n}      No: skip it      Cancel: stop the row", default="cancel")
@@ -329,7 +338,8 @@ class Panel:
                 return
             if go:
                 self.write(f"Practice Row: column {n} of {ROW_COLUMNS}")
-                self.move(["--pick", x, y, z, axis, "--place", *row["place"]], f"column {n}: picking and placing")
+                self.move(["--pick", x, y, z, axis, "--place", *row["place"], *(["--twist", f"{twist:g}"] if twist else [])],
+                          f"column {n}: picking and placing")
                 return
             self.write(f"Practice Row: column {n} skipped")
 

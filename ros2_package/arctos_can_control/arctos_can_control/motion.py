@@ -65,6 +65,11 @@ X_FAST_MIN_DEG = 20.0
 # magnet's other edges, whose place is not calibrated yet: they are printed, not judged.
 WRIST_CHECK_DEG = 4.0        # real gripper degrees; homing itself repeats to about 1
 WRIST_FIX_DEG = 0.5          # straighten the gripper at once if it is off by this much
+# A fast pass reads the sensor only to about 1 deg (2026-12-24: +1.3 read, no real drift), so
+# it moves the zero only for more than this. zero_twist() creeps through and always sets it.
+FAST_PASS_DEG = 1.5
+ZERO_SPEED = 15              # motor rpm for that creep: about 3 deg of gripper a second
+ZERO_FROM_DEG, ZERO_TO_DEG = -12.0, 5.0
 
 
 def _roll(b, c):
@@ -77,7 +82,7 @@ def roll_counts(deg):
     return deg / s.ROLL_PER_SCALE_DEG * s.cpd("b")
 
 
-def wrist_check(first, last, edges):
+def wrist_check(first, last, edges, slow=False):
     """edges: [(roll, tripped)] seen from roll first to last, all from the present zero.
     -> (text or None, problem or None, how far off the zero is or None)"""
     if last > first:
@@ -85,6 +90,8 @@ def wrist_check(first, last, edges):
         if trips:
             off = min(trips, key=abs)
             text = f"wrist check: C's sensor tripped {off:+.1f} deg from where it should"
+            if not slow and abs(off) < FAST_PASS_DEG:
+                return text + " (OK: a fast pass cannot tell closer)", None, None
             if abs(off) <= WRIST_CHECK_DEG:
                 return text + ": zeroed there", None, off
             return text, (f"the gripper's turn is about {abs(off):.0f} deg off (C's sensor): a wrist belt has probably "
@@ -179,14 +186,15 @@ STALL_RETRIES = 3        # per move, all motors together
 JUMP_DEG = 2.0           # position changed more than this since the stall: driver reset
 
 
-def move_together(bus, deltas, allow_untrusted=False, verbose=True, label=""):
+def move_together(bus, deltas, allow_untrusted=False, verbose=True, label="", cap=None):
     """deltas: {motor: signed raw counts}. Raises s.Unsafe before moving, MoveError on a stop.
     A motor that stalls is backed off, brought level with the rest of the move on its own,
     and the move is finished (up to STALL_RETRIES stalls in all). If the arm still cannot
-    move, notify.robot_cannot_move is called before the error is raised."""
+    move, notify.robot_cannot_move is called before the error is raised.
+    cap: top speed for every motor (motor rpm), for a slow careful move."""
     try:
         trim = s.roll_trim
-        took = _move_with_retries(bus, deltas, allow_untrusted, verbose, label)
+        took = _move_with_retries(bus, deltas, allow_untrusted, verbose, label, cap=cap)
         off = s.roll_trim - trim
         if abs(off) >= WRIST_FIX_DEG and not allow_untrusted:     # the roll was zeroed on the way
             print(f"{label}straightening the gripper by {off:+.1f} deg", flush=True)
@@ -200,7 +208,31 @@ def move_together(bus, deltas, allow_untrusted=False, verbose=True, label=""):
         raise
 
 
-def _move_with_retries(bus, deltas, allow_untrusted, verbose, label, check_wrist=True):
+def zero_twist(bus, label=""):
+    """Zero the gripper's turn at C's sensor, slowly, and turn back to where it was. Wrist only,
+    so call it with the arm up and clear. The tilt is not re-homed: its sensor is far away."""
+    def turn_to(deg, **kw):
+        raw = s.read_all(bus, query)
+        n = roll_counts(deg - _roll(raw["b"], raw["c"]))
+        move_together(bus, {"b": n, "c": n}, label=label, **kw)
+
+    raw = s.read_all(bus, query)
+    back_to = _roll(raw["b"], raw["c"])
+    zeros = _zeroed[0]
+    turn_to(ZERO_FROM_DEG)
+    turn_to(ZERO_TO_DEG, cap=ZERO_SPEED)
+    if _zeroed[0] == zeros:
+        why = ("C's sensor did not trip where the gripper's twist is zero: a wrist belt has probably skipped, "
+               "or the sensor is not reading. Check them, then Re-Home")
+        notify.robot_cannot_move(why)
+        raise MoveError(why)
+    turn_to(back_to)
+
+
+_zeroed = [0]                # how often the twist has been zeroed since this program started
+
+
+def _move_with_retries(bus, deltas, allow_untrusted, verbose, label, check_wrist=True, cap=None):
     deltas = {m: int(round(d)) for m, d in deltas.items() if abs(d) >= 20}
     if not deltas:
         return None
@@ -228,7 +260,7 @@ def _move_with_retries(bus, deltas, allow_untrusted, verbose, label, check_wrist
                            f"{label}  {name} through: ")
                 stuck = None
             now = s.read_all(bus, query)
-            _move_once(bus, {m: target[m] - now[m] for m in target}, allow_untrusted, verbose, label, check_wrist)
+            _move_once(bus, {m: target[m] - now[m] for m in target}, allow_untrusted, verbose, label, check_wrist, cap)
             return time.time() - t_start
         except MoveError as e:
             if e.motor is None:
@@ -244,15 +276,18 @@ def _move_with_retries(bus, deltas, allow_untrusted, verbose, label, check_wrist
             stuck = e.motor
 
 
-def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label="", check_wrist=True):
+def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label="", check_wrist=True, cap=None):
     deltas = {m: int(round(d)) for m, d in deltas.items() if abs(d) >= 20}
     if not deltas:
         return None
     raw0, _ = s.guard_move(bus, query, deltas, allow_untrusted=allow_untrusted)
     trusted = not allow_untrusted
     speeds, t_exp = plan_speeds(deltas)
+    if cap:
+        speeds = {m: min(v, cap) for m, v in speeds.items()}
+        t_exp = max(durations(deltas, speeds).values())
     x_deg = abs(deltas.get("x", 0)) / s.cpd("x")
-    if x_deg >= X_FAST_MIN_DEG and speeds["x"] < X_FAST_SPEED:
+    if not cap and x_deg >= X_FAST_MIN_DEG and speeds["x"] < X_FAST_SPEED:
         # Slow X makes the arm sway (owner's video 2026-12-22: ~3 Hz at speed 7, clean
         # at 30). On a long swing run X at X_FAST_SPEED and let it finish early, if
         # that path (each motor at its own speed) is still safe.
@@ -423,11 +458,12 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label="", check
         raise MoveError(stopped["why"], stopped["motor"], {m: mm["last"] for m, mm in mot.items()},
                         stopped["commanded"])
     if wrist:
-        text, problem, off = wrist_check(_roll(raw0["b"], raw0["c"]), _roll(mot["b"]["last"], mot["c"]["last"]), edges)
+        text, problem, off = wrist_check(_roll(raw0["b"], raw0["c"]), _roll(mot["b"]["last"], mot["c"]["last"]), edges, bool(cap))
         if text:
             print(f"{label}{text}", flush=True)
         if off is not None:
             s.set_roll_trim(s.roll_trim + off)
+            _zeroed[0] += 1
         if problem:                      # the move itself is finished: stop before the next one
             raise MoveError(problem)
     return elapsed

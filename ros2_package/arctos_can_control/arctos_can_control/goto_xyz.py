@@ -61,11 +61,11 @@ LIFT_CLEAR_M = 5.0 * 0.0254                # above the table: lower starts lift 
 LIFT_DRIFT_M = 0.1 * 0.0254                # how far the lift may stray sideways
 # Extra turn for "fingers along x / y", degrees clockwise seen from above, because the real
 # fingers sat that far off the axis (owner, 2026-12-24). Check it again after re-homing the wrist.
-FINGER_TURN_CW_DEG = -2.0     # minus = counter-clockwise (tried +2: wrong way)
+FINGER_TURN_CW_DEG = 0.0      # minus = counter-clockwise (+2 and -2 both tried 2026-12-24)
 # Planned poses stay this far inside the soft limits. A pose right on a limit passes the plan
 # but can be refused as the move starts, a hair over (Z at +37.0, 2026-12-24).
 LIMIT_INSET_DEG = 0.5
-HOME_ROLL = -5.0 * s.ROLL_PER_SCALE_DEG    # where home_all parks the roll
+HOME_ROLL = s.ROLL_OFFSET_DEG - 5.0 * s.ROLL_PER_SCALE_DEG * s.SIGN["roll"]    # where home_all parks the roll
 HOLD = {"y", "z", "a", "tilt"}             # gravity-loaded: leave coils on
 SPEED = {"x": 10, "y": 20, "z": 10, "a": 10, "tilt": 10}
 ORDERS = [
@@ -111,10 +111,11 @@ class Tip:
         """Unit vector along the line between the two fingers, base frame."""
         return self.m.link_tfs(q)["Link_6_1"][:3, :3] @ self.jaw_local
 
-    @staticmethod
-    def finger_line(axis):
+    twist_cw = 0.0           # extra clockwise turn from the axis for the next spot, degrees
+
+    def finger_line(self, axis):
         """Where the model's finger line must point for the real one to lie along x or y."""
-        a = math.radians((0.0 if axis == "x" else 90.0) - FINGER_TURN_CW_DEG)
+        a = math.radians((0.0 if axis == "x" else 90.0) - FINGER_TURN_CW_DEG - self.twist_cw)
         return np.array([math.cos(a), math.sin(a), 0.0])
 
     def align_error_deg(self, q, axis):
@@ -187,7 +188,7 @@ def align(m, tip, target, q0, qt, axis):
         # Least travel, but prefer the wrist near its middle: otherwise it ends up far round
         # and has a long way to turn back (column 1, 2026-12-24: 154 deg).
         found.append((sum(abs(q[k] - q0[k]) * (0.3 if k == "x" else 1) for k in ALL_KEYS)
-                      + 0.25 * abs(q["roll"]), q, err))
+                      + 0.25 * abs(q["roll"] - s.ROLL_OFFSET_DEG), q, err))
     for t, q, err in sorted(found, key=lambda e: e[0]):
         if not m.problems(q):
             return t, q, err

@@ -492,6 +492,11 @@ def home_a():
     print("  A: homed")
 
 
+# C catches at one spot while the wrist tilts down (2026-12-24: at 8, 15 and 40). Slow and a
+# bigger back-off got it past; 1 deg did not.
+WRIST_BACKOFF_DEG, WRIST_TILT_SPEED = 4.0, 8
+
+
 def home_wrist():
     b_id, b_gear, b_cw = info("b")
     c_id, c_gear, c_cw = info("c")
@@ -521,8 +526,8 @@ def home_wrist():
                 if stuck:
                     other = "b" if stuck == "c" else "c"
                     print(f"  {label}: {stuck.upper()} stalled (retry {tries} of {STALL_RETRIES}): backing "
-                          f"it off {BACKOFF_DEG} deg, then it alone level with {other.upper()}", flush=True)
-                    single_once(stuck, opposite(dirs[stuck]), deg_counts(b_gear, BACKOFF_DEG), speed,
+                          f"it off {WRIST_BACKOFF_DEG} deg, then it alone level with {other.upper()}", flush=True)
+                    single_once(stuck, opposite(dirs[stuck]), deg_counts(b_gear, WRIST_BACKOFF_DEG), speed,
                                 None, f"{label} {stuck.upper()} back")
                     gap = progress(other) - progress(stuck)
                     if gap > 20:
@@ -545,6 +550,8 @@ def home_wrist():
     en_trip = lambda ios: "En (wrong sensor)" if (ios.get(b_id, IDLE) & 0b01) == 0 else None
     roll_trip = lambda ios: "roll" if ios.get(c_id, IDLE) != IDLE else None
 
+    if io(c_id) != IDLE:                     # resting on the roll sensor, as at the raw zeros
+        pair("cw", "ccw", 8, 15, None, "wrist off the roll sensor")
     if io(b_id) != IDLE or io(c_id) != IDLE:
         raise Abort(f"wrist: starting on a sensor (B io=0x{io(b_id):02X}, C io=0x{io(c_id):02X}). "
                     "Move it off first with joint_pair_move.py (tilt: both the same way; roll: opposite)")
@@ -554,13 +561,13 @@ def home_wrist():
 
     if args.near:
         print("  wrist: fast to 8 deg (scale) short of the tilt sensor", flush=True)
-        r, _ = pair("cw", "cw", TILT_DIR_SCALE_DEG - 8.0, 30, dir_or_wrong, "wrist fast")
+        r, _ = pair("cw", "cw", TILT_DIR_SCALE_DEG - 8.0, WRIST_TILT_SPEED, dir_or_wrong, "wrist fast")
         if r:
             print(f"  wrist: sensor came early ({r}); backing off 10 deg", flush=True)
             pair("ccw", "ccw", 10, 15, None, "wrist back")
     # Scale degrees: 1 is ~2.8 real degrees of tilt. The two tilt sensors are 78.9 apart, so
     # going further than that means the sensor is not being read (2026-12-23).
-    r, fin = pair("cw", "cw", 12 if args.near else 80, 15, dir_or_wrong, "wrist tilt")
+    r, fin = pair("cw", "cw", 12 if args.near else 80, WRIST_TILT_SPEED, dir_or_wrong, "wrist tilt")
     if r != "Dir":
         raise Abort(f"wrist: tilt search ended with {r!r}, expected B's Dir -- not zeroing")
     print(f"  wrist: Dir tripped at C {fin[c_id]}, B {fin[b_id]}")
@@ -569,9 +576,24 @@ def home_wrist():
     pair("ccw", "ccw", deg, 30, None, "wrist to tilt zero")
     print(f"  wrist: at tilt zero (C {pos(c_id)} target {c_t}, B {pos(b_id)} target {b_t})")
 
-    r, fin = pair("ccw", "cw", 160, 10, roll_trip, "wrist roll")
+    # Just above first, then back the other way: after a belt was tightened the sensor was 30 deg
+    # back, and a full turn the usual way would have wound up the cable (2026-12-24).
+    r = None
+    if io(c_id) == IDLE:
+        r, fin = pair("ccw", "cw", 20, 10, roll_trip, "wrist roll")
     if r != "roll":
-        raise Abort("wrist: no roll sensor within 160 deg (about one gripper turn) -- not zeroing")
+        print("  wrist: roll sensor not just ahead: looking the other way", flush=True)
+        if io(c_id) == IDLE:
+            r, fin = pair("cw", "ccw", 156, 15, roll_trip, "wrist roll back")
+            if r != "roll":
+                raise Abort("wrist: no roll sensor within a turn either way -- not zeroing")
+        r, _ = pair("cw", "ccw", 20, 15, lambda ios: "clear" if ios.get(c_id) == IDLE else None, "wrist roll past")
+        if r != "clear":
+            raise Abort("wrist: roll sensor did not clear")
+        pair("cw", "ccw", 3, 15, None, "wrist roll past")
+        r, fin = pair("ccw", "cw", 15, 10, roll_trip, "wrist roll")      # zero from the usual side
+        if r != "roll":
+            raise Abort("wrist: roll sensor not found again -- not zeroing")
     print(f"  wrist: roll sensor tripped at C {fin[c_id]}, B {fin[b_id]}; zeroing B and C")
     set_zero([b_id, c_id])
     safety.set_roll_trim(0.0)

@@ -43,7 +43,8 @@ import motion
 import pick
 
 IN = 0.0254
-READY = {"x": -244.0, "y": 47.0, "z": 21.0, "a": 0.0, "tilt": -22.0, "roll": 19.0}
+READY = {"x": -244.0, "y": 47.0, "z": 21.0, "a": 0.0, "tilt": -22.0,
+         "roll": s.ROLL_OFFSET_DEG + 19.0 * s.SIGN["roll"]}      # 19 deg past C's sensor
 HOME = dict({k: 0.0 for k in g.IK_KEYS}, roll=g.HOME_ROLL)
 GRIP_S = 1.0             # time for the servo to get there
 MOVE_EXTRA_S = 0.9       # starting, speeding up and settling, per move (for the estimate)
@@ -157,19 +158,33 @@ class Planner:
                                                 if near else "Try another spot, or the other finger axis."))
         return sol[1]
 
-    def spot(self, name, xyz, axis):
-        """To a spot: up if low, across, and straight down onto it if it is low."""
+    def zero_twist(self, name):
+        """Zero the gripper's turn at C's sensor from here (motion.zero_twist), if turning is safe."""
+        here = self.raw
+        roll = motion._roll(here["b"], here["c"])
+        for deg in (motion.ZERO_FROM_DEG, motion.ZERO_TO_DEG):
+            n = motion.roll_counts(deg - roll)
+            why = self.path_problem(here, dict(here, b=here["b"] + n, c=here["c"] + n))
+            if why:
+                sys.exit(f"Turning the wrist to zero it {name} is not safe, so nothing moved: {why}")
+        self.steps.append(("zero", f"zero the twist {name}", None, 13.0))
+
+    def spot(self, name, xyz, axis, zero=False):
+        """To a spot: up if low, across, and straight down onto it if it is low.
+        zero: zero the gripper's turn just before going down."""
         target = np.array(xyz) * IN
         q = s.raw_to_q(self.raw)
         now = self.tip(q)
         top = self.top
-        if (np.hypot(*(target - now)[:2]) < 0.0025 and self.tip.down_error_deg(q) < 2.0
+        if not zero and (np.hypot(*(target - now)[:2]) < 0.0025 and self.tip.down_error_deg(q) < 2.0
                 and self.tip.align_error_deg(q, axis) < 2.0):       # same spot: just up or down
             top = max(now[2], target[2])
         self.rise(top)
         end = self.raw_for(self.reach(name, target, axis))
         if target[2] >= top - 0.002:
             self.carry(f"to {name}", end)
+            if zero:
+                self.zero_twist(f"at {name}")
             return
         ups, above = g.lift_plan(self.m, self.tip, end, top)
         downs, r = [], above
@@ -183,6 +198,10 @@ class Planner:
         if self.height(above) < (top - self.m.floor_z) / IN - 0.1:
             print(f"note: {name} is approached from {self.height(above):.1f} in above the table, not higher")
         self.carry(f"over {name}", above)
+        if zero:
+            if self.height(above) - self.height(end) < 1.0:
+                sys.exit(f"The arm cannot wait high enough over {name} to zero the twist, so nothing moved.")
+            self.zero_twist(f"over {name}")
         for i, t in enumerate(downs, 1):
             self.add(f"down {i}/{len(downs)}", t)
 
@@ -205,6 +224,8 @@ def execute(steps):
                     sys.exit(f"STOPPED: the gripper did not answer '{name}'. Nothing after it was run.")
                 print(f"gripper {name}: {a} deg", flush=True)
                 time.sleep(wait)
+            elif kind == "zero":
+                motion.zero_twist(bus, f"  {name}: ")          # the arm waits above, clear of the tray
             else:
                 live = s.read_all(bus, motion.query)
                 # The roll may have been zeroed at C's sensor since the plan was made.
@@ -232,12 +253,16 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("--go", "--pick", "--place"):
         ap.add_argument(name, nargs=4, metavar=("X", "Y", "Z", "AXIS"))
+    ap.add_argument("--twist", type=float, default=0.0, metavar="DEG",
+                    help="turn the fingers this much clockwise (from above) of the axis, at the --go or --pick spot")
     ap.add_argument("--ready", action="store_true")
     ap.add_argument("--home", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if sum(map(bool, (a.go, a.pick or a.place, a.ready, a.home))) != 1:
         ap.error("give one of --go, --pick and/or --place, --ready, --home")
+    if not abs(a.twist) <= 45:
+        ap.error("--twist must be between -45 and 45")
     clock = {"t": time.time()}
     p = Planner()
     bus = can.interface.Bus(channel="can0", interface="socketcan")
@@ -259,14 +284,16 @@ def main(argv):
         last = p.seconds()
         p.steps.append(("mark", name, clock, 0.0))
 
+    p.tip.twist_cw = a.twist
     if a.go:
         p.spot("the target", *spot(a.go, ap))
         mark("go")
     if a.pick:
         p.grip("open", pick.OPEN, 0.0)              # it opens on the way there
-        p.spot("the piece", *spot(a.pick, ap))
+        p.spot("the piece", *spot(a.pick, ap), zero=True)      # right before the grab (owner, 2026-12-24)
         p.grip("closed", pick.CLOSE, GRIP_S)
         mark("pick")
+    p.tip.twist_cw = 0.0
     if a.place:
         p.spot("the place spot", *spot(a.place, ap))
         p.grip("open", pick.OPEN, GRIP_S)

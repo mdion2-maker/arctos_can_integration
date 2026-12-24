@@ -69,7 +69,12 @@ TILT_PER_SCALE_DEG = 2.788
 TILT_OFFSET_DEG = 18.0
 
 # URDF-joint signs, checked by eye against RViz on 2026-12-21 (joint_state_mirror.py).
-SIGN = {"x": 1, "y": -1, "z": 1, "a": 1, "tilt": -1, "roll": 1}
+# Roll was +1 until 2026-12-24: backwards. Slots that all point the same way needed 10 deg ccw at
+# tray column 1 and 22 deg cw at column 5, and the owner saw a "ccw" turn go clockwise.
+SIGN = {"x": 1, "y": -1, "z": 1, "a": 1, "tilt": -1, "roll": -1}
+# Roll at C's sensor. From the three slots lined up by eye that day (columns 1, 3, 5: -87, -85, -85),
+# taking the tray's slots to lie along the base's y axis.
+ROLL_OFFSET_DEG = -85.6
 
 # Which way each motor's raw count rises, in the scripts' cw/ccw labels.
 RAW_RISING = {"x": "ccw", "y": "cw", "z": "ccw", "a": "ccw", "b": "cw", "c": "ccw"}
@@ -88,7 +93,7 @@ SOFT_LIMITS = {
     "z": (-82.0, 37.0),
     "a": (-90.0, 90.0),
     "tilt": (-100.0, 68.0),   # real wrist degrees (scale x 2.324), a few deg inside the sensors
-    "roll": (-170.0, 170.0),
+    "roll": (ROLL_OFFSET_DEG - 170.0, ROLL_OFFSET_DEG + 170.0),   # 170 either way from the sensor
 }
 FLOOR_MARGIN = 0.030     # m above the surface
 # The arm stands on a raised plate; the table (and the paper) is 1.75 in below the
@@ -184,7 +189,8 @@ def raw_to_q(raw):
     """raw: {x..c: counts} -> {x,y,z,a,tilt,roll: URDF joint degrees}."""
     q = {m: SIGN[m] * raw[m] / cpd(m) for m in ("x", "y", "z", "a")}
     q["tilt"] = SIGN["tilt"] * (raw["b"] - raw["c"]) / 2 / cpd("b") * TILT_PER_SCALE_DEG + TILT_OFFSET_DEG
-    q["roll"] = SIGN["roll"] * (raw["b"] + raw["c"]) / 2 / cpd("b") * ROLL_PER_SCALE_DEG - roll_trim
+    q["roll"] = (SIGN["roll"] * ((raw["b"] + raw["c"]) / 2 / cpd("b") * ROLL_PER_SCALE_DEG - roll_trim)
+                 + ROLL_OFFSET_DEG)
     return q
 
 
