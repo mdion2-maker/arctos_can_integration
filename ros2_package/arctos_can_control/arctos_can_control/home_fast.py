@@ -10,7 +10,7 @@ as their own process, side by side.
 Only for an arm still near the zeros of its last homing (positions trusted, or
 --force): each joint goes fast to just short of where its sensor was, then creeps
 in as usual. If any joint fails, all are stopped. Positions are recorded as trusted
-only when all five finish.
+only when every joint asked for finishes.
 
 Safety: checked 2026-12-22 with the pen on. Every combination of X, Y, Z, A between
 zero and their sensors, with any wrist tilt from -130 to +30 deg and any roll, is
@@ -51,7 +51,11 @@ def main():
     ap.add_argument("--yes", action="store_true")
     ap.add_argument("--force", action="store_true",
                     help="positions not trusted, but the arm is still near its last zeros")
+    ap.add_argument("--only", nargs="+", choices=JOBS, default=JOBS,
+                    help="home only these; the others must already be trusted")
     a = ap.parse_args()
+    if a.force and set(a.only) != set(JOBS):
+        ap.error("--force needs every joint homed: the ones left out would be recorded as trusted")
 
     bus = can.interface.Bus(channel="can0", interface="socketcan")
     try:
@@ -68,7 +72,7 @@ def main():
     t0 = time.time()
     out = queue.Queue()
     procs = {}
-    for j in JOBS:
+    for j in a.only:
         p = subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "home_all.py"), "--near", "--yes",
                               "--no-record", "--only", j], cwd=HERE, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, text=True, bufsize=1)
@@ -82,7 +86,7 @@ def main():
 
         threading.Thread(target=reader, args=(j, p), daemon=True).start()
 
-    running, failed = set(JOBS), []
+    running, failed = set(a.only), []
     try:
         while running:
             name, line = out.get()
@@ -115,7 +119,7 @@ def main():
         s.record(s.read_all(bus, motion.query), "home_fast")
     finally:
         bus.shutdown()
-    print(f"All joints homed in {time.time() - t0:.0f}s. Positions recorded as trusted.")
+    print(f"{', '.join(j.upper() for j in a.only)} homed in {time.time() - t0:.0f}s. Positions recorded as trusted.")
 
 
 if __name__ == "__main__":

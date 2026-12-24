@@ -423,7 +423,8 @@ class Panel:
             return
         # A driver that lost power counts from 0 again: its position means nothing now.
         old = (s.load_state() or {}).get("raw", {})
-        reset = [k.upper() for k in raw if abs(raw[k]) < 0.1 * s.cpd(k)
+        fresh = s.homed_since_record()       # these read zero because they were just homed
+        reset = [k.upper() for k in raw if k not in fresh and abs(raw[k]) < 0.1 * s.cpd(k)
                  and (k not in old or abs(old[k]) > 1.0 * s.cpd(k))]
         if reset:
             messagebox.showerror("Trust Position", f"{', '.join(reset)} reads zero, so it has probably lost power "

@@ -354,7 +354,7 @@ def tripped(cid):
 
 # Expected trip raw, in the frame of the last homing's zeros (from the offsets above).
 NEAR_MARGIN_DEG = {"x": 8.0, "y": 4.0, "z": 4.0, "a": 8.0}   # Y, Z: 150:1, slow creeps
-FAST = {"x": 30, "y": 15, "z": 40, "a": 40}
+FAST = {"x": 30, "y": 25, "z": 40, "a": 40}   # on the way to the sensor only: a slip there does not move the zero
 
 
 def premove(name, approach, expect):
@@ -615,6 +615,8 @@ try:
         print(f"== {j.upper()}")
         STEPS[j]()
         homed.append(j)
+    if homed:                    # lets the app's Trust Position tell a fresh zero from a power loss
+        safety.note_homed(homed)
     if args.no_record:
         print("Done (not recording: home_fast.py records when every joint is done).")
     elif set(homed) == set(ORDER) or (homed and trusted_before):

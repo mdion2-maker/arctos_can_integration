@@ -159,6 +159,27 @@ def set_roll_trim(deg):
     roll_trim = deg
 
 
+HOMED_FILE = os.path.expanduser("~/.arctos_homed.json")
+
+
+def _homed():
+    try:
+        with open(HOMED_FILE) as f:
+            return {k: float(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def note_homed(names):
+    """Remember when these joints were homed with their sensors (wrist = B and C)."""
+    d = _homed()
+    d.update({m: time.time() for n in names for m in (("b", "c") if n == "wrist" else (n,))})
+    path = f"{HOMED_FILE}.{os.getpid()}.tmp"
+    with open(path, "w") as f:
+        json.dump(d, f)
+    os.replace(path, HOMED_FILE)
+
+
 def raw_to_q(raw):
     """raw: {x..c: counts} -> {x,y,z,a,tilt,roll: URDF joint degrees}."""
     q = {m: SIGN[m] * raw[m] / cpd(m) for m in ("x", "y", "z", "a")}
@@ -531,6 +552,16 @@ def record(raw, how):
     with open(tmp, "w") as f:
         json.dump(dict(raw=raw, time=time.strftime("%Y-%m-%d %H:%M:%S"), how=how), f)
     os.replace(tmp, STATE)
+
+
+def homed_since_record():
+    """Motors homed with their sensors after the last recorded position: reading zero is
+    expected of them, not a sign of a power loss."""
+    try:
+        since = time.mktime(time.strptime(load_state()["time"], "%Y-%m-%d %H:%M:%S"))
+    except (TypeError, KeyError, ValueError):
+        since = 0.0
+    return {m for m, t in _homed().items() if t > since}
 
 
 def trust_problem(raw):
