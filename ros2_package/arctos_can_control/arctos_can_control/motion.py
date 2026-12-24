@@ -10,7 +10,9 @@ arm_safety.check_path checks. Per-motor caps (SPEED_CAP) still apply: Y's 25 is
 measured (its gears slip above it), so a long Y move sets the pace.
 
 Stops every moving motor (0xF7) if:
-  * a motor makes no progress for 2 s (stall, bind, C's CW catch);
+  * a motor makes no progress for 2 s (stall, bind, C's CW catch): it is backed off 1 deg
+    and tried again, up to 3 times a move, then notify.py reports that the arm cannot move;
+  * another program sends 0xF7 (the app's STOP): never retried;
   * motors fall out of step: progress fractions more than SYNC_TOL apart, or the
     wrist pair B/C more than 1 scale degree apart (one motor alone twists the wrist);
   * an endstop input goes low on a moving joint, or on B during a wrist move;
@@ -29,6 +31,7 @@ import time
 import can
 
 import arm_safety as s
+import notify
 from joint_move import JOINTS, io_mask
 
 USTEP_REV = 3200
@@ -55,7 +58,23 @@ X_FAST_MIN_DEG = 20.0
 
 
 class MoveError(Exception):
-    pass
+    """motor: the one that stalled, if backing it off and retrying makes sense.
+    last: {motor: raw} at the stop. commanded: someone sent a stop, so no retry or notice."""
+
+    def __init__(self, why, motor=None, last=None, commanded=False):
+        super().__init__(why)
+        self.motor, self.last, self.commanded = motor, last or {}, commanded
+
+
+# CAN IDs that another program (the app's STOP, cansend) has sent 0xF7 to since this one
+# started. Our own frames are not echoed back to us. A stop looks just like a stall, so
+# without this a retry would restart an arm that someone had stopped.
+_outside_stop = set()
+
+
+def _note_stop(r):
+    if len(r.data) == 2 and r.data[0] == 0xF7:       # 2 bytes: a command, not a driver's reply
+        _outside_stop.add(r.arbitration_id)
 
 
 def _send(bus, i, d):
@@ -63,12 +82,14 @@ def _send(bus, i, d):
 
 
 def _query(bus, i, op, timeout=0.05):
-    while bus.recv(0.0) is not None:
-        pass
+    while (r := bus.recv(0.0)) is not None:
+        _note_stop(r)
     _send(bus, i, [op])
     end = time.time() + timeout
     while time.time() < end:
         r = bus.recv(max(0.0, end - time.time()))
+        if r is not None:
+            _note_stop(r)
         if r is not None and r.arbitration_id == i and r.data[0] == op:
             if len(r.data) == 8:
                 return int.from_bytes(r.data[1:7], "big", signed=True)
@@ -109,63 +130,69 @@ def timed_path(raw0, deltas, speeds, step_deg=1.0):
     return out
 
 
-# C's catch (a sticky spot it hits driving CW, 2026-11 onward): back C off and push
-# through on its own, then finish the move. Owner, 2026-12-22: "back C off whenever
-# there is a catch".
-C_BACKOFF_DEG = 1.0      # motor-scale degrees, opposite C's direction of travel
-C_CATCH_RETRIES = 3
-
-
-def _is_c_catch(why):
-    return why.startswith("C stalled") or why.startswith("C is ")
+# Any motor that stalls or falls behind is backed off a little and tried again, then the
+# move is finished. Owner: 2026-12-22 for C's catch, 2026-12-24 for every motor.
+# Never retried: endstops, soft limits, a silent driver, or a 0xF7 stop from anywhere.
+BACKOFF_DEG = 1.0        # motor-scale degrees, opposite the direction of travel
+STALL_RETRIES = 3        # per move, all motors together
+JUMP_DEG = 2.0           # position changed more than this since the stall: driver reset
 
 
 def move_together(bus, deltas, allow_untrusted=False, verbose=True, label=""):
     """deltas: {motor: signed raw counts}. Raises s.Unsafe before moving, MoveError on a stop.
-    If C catches, backs C off, brings C alone level with the rest of the move, and
-    finishes (up to C_CATCH_RETRIES catches in all)."""
+    A motor that stalls is backed off, brought level with the rest of the move on its own,
+    and the move is finished (up to STALL_RETRIES stalls in all). If the arm still cannot
+    move, notify.robot_cannot_move is called before the error is raised."""
+    try:
+        return _move_with_retries(bus, deltas, allow_untrusted, verbose, label)
+    except (s.Unsafe, MoveError) as e:
+        if not getattr(e, "commanded", False):
+            notify.robot_cannot_move(str(e))
+        raise
+
+
+def _move_with_retries(bus, deltas, allow_untrusted, verbose, label):
     deltas = {m: int(round(d)) for m, d in deltas.items() if abs(d) >= 20}
     if not deltas:
         return None
-    raw0 = s.read_all(bus, query)
-    start = dict(raw0)
-    target = {m: raw0[m] + d for m, d in deltas.items()}
+    start = s.read_all(bus, query)
+    target = {m: start[m] + d for m, d in deltas.items()}
     t_start = time.time()
     tries = 0
-
-    def remaining():
-        now = s.read_all(bus, query)
-        return {m: int(round(target[m] - now[m])) for m in target
-                if abs(target[m] - now[m]) >= 20}, now
-
-    step = "move"
+    stuck = None
     while True:
         try:
-            if step == "move":
-                d, _now = remaining()
-                if d:
-                    _move_once(bus, d, allow_untrusted, verbose, label)
-                return time.time() - t_start
-            # Recovery: back C off, then C alone to where the rest of the move has got to.
+            if stuck:
+                # Back the stuck motor off, then it alone to where the rest of the move got to.
+                now = s.read_all(bus, query)
+                dm = target[stuck] - start[stuck]
+                others = [abs(now[m] - start[m]) / abs(target[m] - start[m])
+                          for m in target if m != stuck]
+                match = start[stuck] + dm * (min(1.0, max(others)) if others else 1.0)
+                back = -int(round(BACKOFF_DEG * s.cpd(stuck))) * (1 if dm > 0 else -1)
+                name = stuck.upper()
+                print(f"{label}{name} stalled (retry {tries} of {STALL_RETRIES}): backing it off "
+                      f"{BACKOFF_DEG} deg, then trying again", flush=True)
+                _move_once(bus, {stuck: back}, allow_untrusted, verbose, f"{label}  {name} back: ")
+                now = s.read_all(bus, query)
+                _move_once(bus, {stuck: match - now[stuck]}, allow_untrusted, verbose,
+                           f"{label}  {name} through: ")
+                stuck = None
             now = s.read_all(bus, query)
-            dc = target["c"] - start["c"]
-            others = [abs(now[m] - start[m]) / abs(target[m] - start[m])
-                      for m in target if m != "c" and target[m] != start[m]]
-            frac = min(1.0, max(others)) if others else 1.0
-            c_match = start["c"] + dc * frac
-            back = -int(round(C_BACKOFF_DEG * s.cpd("c"))) * (1 if dc > 0 else -1)
-            if verbose:
-                print(f"{label}C caught (catch {tries} of {C_CATCH_RETRIES} allowed): backing C off "
-                      f"{C_BACKOFF_DEG} deg, then C alone to the rest of the move", flush=True)
-            _move_once(bus, {"c": back}, allow_untrusted, verbose, label + "  C back: ")
-            now = s.read_all(bus, query)
-            _move_once(bus, {"c": c_match - now["c"]}, allow_untrusted, verbose, label + "  C through: ")
-            step = "move"
+            _move_once(bus, {m: target[m] - now[m] for m in target}, allow_untrusted, verbose, label)
+            return time.time() - t_start
         except MoveError as e:
-            if "c" not in target or not _is_c_catch(str(e)) or tries >= C_CATCH_RETRIES:
+            if e.motor is None:
                 raise
+            if tries >= STALL_RETRIES:
+                raise MoveError(f"{e} ({STALL_RETRIES} retries used)", e.motor, e.last) from e
+            now = s.read_all(bus, query)
+            for m, v in e.last.items():
+                if abs(now[m] - v) > JUMP_DEG * s.cpd(m):
+                    raise MoveError(f"{m.upper()} jumped from raw {v} to {now[m]} after a stall "
+                                    "(driver reset?): not retrying, re-home") from e
             tries += 1
-            step = "recover"
+            stuck = e.motor
 
 
 def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
@@ -216,14 +243,14 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
         if v is not None and (v & mk) != mk:
             raise s.Unsafe(f"0x{i:02X} starts with an endstop input low (io=0x{v:02X}); move it off first")
 
-    stopped = {"why": None}
+    stopped = {"why": None, "motor": None, "commanded": False}
 
-    def stop_all(why):
+    def stop_all(why, motor=None):
         for _ in range(2):
             for mm in mot.values():
                 _send(bus, mm["id"], [0xF7])
             time.sleep(0.02)
-        stopped["why"] = why
+        stopped["why"], stopped["motor"] = why, motor
 
     old = signal.getsignal(signal.SIGINT)
 
@@ -231,6 +258,14 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
         stop_all("Ctrl-C")
         raise KeyboardInterrupt
 
+    def outside_stop():
+        if _outside_stop & {mm["id"] for mm in mot.values()}:
+            stop_all("stopped by another program (0xF7 seen on the bus)")
+            stopped["commanded"] = True
+        return stopped["commanded"]
+
+    if outside_stop():
+        raise MoveError(stopped["why"], commanded=True)
     signal.signal(signal.SIGINT, on_sig)
     try:
         for mm in mot.values():
@@ -246,6 +281,8 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
             now = time.time()
             for m, mm in mot.items():
                 v = _query(bus, mm["id"], 0x31)
+                if outside_stop():
+                    break
                 if v is None:
                     if now - mm["seen"] > 1.0:
                         stop_all(f"{m.upper()} stopped answering")
@@ -280,7 +317,7 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
                         mm["resent"] = True
                         mm["hist"] = [(now, v)]
                         continue
-                    stop_all(f"{m.upper()} stalled at raw {v}")
+                    stop_all(f"{m.upper()} stalled at raw {v}", m)
             if stopped["why"]:
                 break
             for m, mm in mot.items():
@@ -289,7 +326,7 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
                 planned = abs(mm["d"]) * min(1.0, (now - t0) / T[m])
                 behind = (planned - abs(mm["last"] - mm["p0"])) / s.cpd(m)
                 if behind > BEHIND_DEG[m]:
-                    stop_all(f"{m.upper()} is {behind:.1f} deg behind its plan (bind, catch or slip)")
+                    stop_all(f"{m.upper()} is {behind:.1f} deg behind its plan (bind, catch or slip)", m)
                     break
             if trusted:
                 live = dict(raw0)
@@ -323,7 +360,8 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
               + "  |  " + ", ".join(f"{m} off by {((fin[m] or 0) - (mm['p0'] + mm['d'])) * 360 / s.CPR / s.GEAR[m]:+.3f} motor-deg"
                                     for m, mm in mot.items()), flush=True)
     if stopped["why"]:
-        raise MoveError(stopped["why"])
+        raise MoveError(stopped["why"], stopped["motor"], {m: mm["last"] for m, mm in mot.items()},
+                        stopped["commanded"])
     return elapsed
 
 

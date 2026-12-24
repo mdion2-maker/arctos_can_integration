@@ -22,13 +22,16 @@ unless --yes is given; answer anything but "y" to skip it.
 
 Safety, all on:
   * 0xF7 to every joint on any abort, Ctrl-C or SIGTERM, then coils off.
-  * Stall abort: under 50 counts of progress in 2 s while a move is running.
+  * Stall: under 50 counts of progress in 2 s while a move is running. The motor is
+    backed off 1 deg and tried again, up to 3 times a move; then the run aborts.
+  * A 0xF7 sent by another program ends the run. It is never retried.
+  * Any abort that nobody asked for is reported through notify.py.
   * A search that reaches its cap without tripping its sensor aborts the run
     rather than zeroing in the wrong place.
   * Wrist moves drive B and C together and stop both if their progress differs
     by more than 1 joint degree (one motor alone rolls or tilts the wrist).
-    C has an intermittent catch driving CW; when it grabs, this guard is what
-    trips, and the run stops for you to free it by hand.
+    C has an intermittent catch driving CW; this guard trips on it, and the
+    motor that lags is backed off and retried like any stall.
   * Every joint is polled for a reply on every loop; a joint that goes silent
     (driver reset or supply cut) aborts the run.
 
@@ -45,6 +48,7 @@ import can
 
 from joint_move import JOINTS
 import arm_safety as safety
+import notify
 
 DEBUG = True
 CPR = 16384          # encoder counts per motor turn
@@ -78,7 +82,18 @@ ALL_IDS = (0x01, 0x02, 0x03, 0x04, 0x05, 0x06)
 
 
 class Abort(Exception):
-    pass
+    """who: CAN ID of the motor that stalled, if backing it off and retrying makes sense.
+    last: {id: raw} at the stop. commanded: someone sent a stop, so no retry or notice."""
+
+    def __init__(self, why, who=None, last=None, commanded=False):
+        super().__init__(why)
+        self.who, self.last, self.commanded = who, last or {}, commanded
+
+
+BACKOFF_DEG = 1.0        # motor-scale degrees, opposite the direction of travel
+STALL_RETRIES = 3        # per move
+JUMP_DEG = 2.0           # position changed more than this since the stall: driver reset
+outside_stop = set()     # IDs another program has sent 0xF7 to (our own are not echoed to us)
 
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -117,13 +132,20 @@ def send(i, d):
     bus.send(can.Message(arbitration_id=i, data=d + [(i + sum(d)) & 0xFF], is_extended_id=False))
 
 
+def note_stop(r):
+    if len(r.data) == 2 and r.data[0] == 0xF7:       # 2 bytes: a command, not a driver's reply
+        outside_stop.add(r.arbitration_id)
+
+
 def query(i, op, timeout=0.05):
-    while bus.recv(0.0) is not None:
-        pass
+    while (r := bus.recv(0.0)) is not None:
+        note_stop(r)
     send(i, [op])
     end = time.time() + timeout
     while time.time() < end:
         r = bus.recv(max(0.0, end - time.time()))
+        if r is not None:
+            note_stop(r)
         # Only real replies: 8 bytes (position) or 3 (status). Another program's query
         # to the same ID (e.g. the RViz mirror's 2-byte "31 32") is echoed to every
         # socket on can0 and must not be read as an answer (X "stalled at raw 50").
@@ -136,7 +158,11 @@ def query(i, op, timeout=0.05):
 
 
 def pos(i):
-    p = query(i, 0x31, 0.25)
+    p = None
+    for _ in range(3):              # one lost reply is not a dead driver
+        p = query(i, 0x31, 0.25)
+        if p is not None:
+            break
     if p is None:
         raise Abort(f"0x{i:02X} did not answer a position query")
     return p
@@ -183,6 +209,9 @@ def start_move(cid, dirbyte, speed, pulses):
                (pulses >> 16) & 0xFF, (pulses >> 8) & 0xFF, pulses & 0xFF])
 
 
+STOPPED_OUTSIDE = "stopped by another program (0xF7 seen on the bus)"
+
+
 def run(moves, stop_when=None, label=""):
     """Run one or two simultaneous moves to completion.
 
@@ -195,6 +224,8 @@ def run(moves, stop_when=None, label=""):
     ids = [m["id"] for m in moves]
     io_ids = sorted(set(ids) | ({0x05} if set(ids) & {0x05, 0x06} else set()))
     p0 = {m["id"]: pos(m["id"]) for m in moves}
+    if outside_stop & set(ids):
+        raise Abort(f"{label}: {STOPPED_OUTSIDE}", commanded=True)
     coils(ids, True)
     time.sleep(0.3)
     for m in moves:
@@ -203,7 +234,7 @@ def run(moves, stop_when=None, label=""):
     hist = {i: [(t0, p0[i])] for i in ids}
     last_seen = {i: t0 for i in ALL_IDS}
     expect_s = max(m["counts"] / CPR / m["speed"] * 60 for m in moves)
-    reason = None
+    reason = who = None
     n = 0
     while reason is None:
         now = time.time()
@@ -213,23 +244,29 @@ def run(moves, stop_when=None, label=""):
             i = m["id"]
             p = query(i, 0x31)
             if p is None:
+                done = False      # a late reply is not an arrival (Z stopped 20 deg early, 2026-12-24)
                 if now - last_seen[i] > 1.0:
                     reason = f"0x{i:02X} silent for over 1 s (driver reset or supply cut?)"
                 continue
             last_seen[i] = now
             hist[i].append((now, p))
+            while len(hist[i]) > 1 and now - hist[i][1][0] >= 2.0:
+                hist[i].pop(0)      # keep the newest sample over 2 s old, and those after it
             moved = abs(p - p0[i])
             prog.append(moved * 360 / CPR / m["gear"])
             if moved < m["counts"] - 30:
                 done = False
-                old = [h for h in hist[i] if now - h[0] >= 2.0]
-                if now - t0 > 3.0 and old and abs(p - old[-1][1]) < 50:
-                    reason = f"0x{i:02X} stalled at raw {p}"
+                t_old, p_old = hist[i][0]
+                if now - t0 > 3.0 and now - t_old >= 2.0 and abs(p - p_old) < 50:
+                    reason, who = f"0x{i:02X} stalled at raw {p}", i
+        if outside_stop & set(ids):
+            reason, who = STOPPED_OUTSIDE, None
         if reason:
             break
         if len(moves) == 2 and len(prog) == 2 and abs(prog[0] - prog[1]) > LAG_LIMIT_DEG:
             reason = (f"LAG: 0x{ids[0]:02X} {prog[0]:.2f} vs 0x{ids[1]:02X} {prog[1]:.2f} deg "
                       f"(C's CW catch?)")
+            who = ids[0] if prog[0] < prog[1] else ids[1]
             break
         if stop_when is not None and n % 2 == 0:
             ios = {}
@@ -260,16 +297,52 @@ def run(moves, stop_when=None, label=""):
         if now - t0 > expect_s + 20:
             reason = "timeout"
         n += 1
-    stop_all()
+    # A stall may be retried, so stop only this move's motors (home_fast runs joints side by
+    # side). Anything else ends the run: stop every joint.
+    stop_all(ids if who else None)
     coils(ids, False)
-    raise Abort(f"{label}: {reason}")
+    raise Abort(f"{label}: {reason}", who, {i: hist[i][-1][1] for i in ids}, reason == STOPPED_OUTSIDE)
 
 
 def deg_counts(gear, deg):
     return deg * gear / 360 * CPR
 
 
+def opposite(direction):
+    return "ccw" if direction == "cw" else "cw"
+
+
+def check_retry(e, tries):
+    """Re-raise the abort e unless it is a stall that may be retried."""
+    if e.who is None:
+        raise e
+    if tries >= STALL_RETRIES:
+        raise Abort(f"{e} ({STALL_RETRIES} retries used)", e.who, e.last) from e
+    for i, p in e.last.items():
+        gear = next(j[1] for j in JOINTS.values() if j[0] == i)
+        if abs(pos(i) - p) > deg_counts(gear, JUMP_DEG):
+            raise Abort(f"0x{i:02X} jumped from raw {p} to {pos(i)} after a stall (driver reset?)") from e
+
+
 def single(name, direction, counts, speed, stop_when=None, label=""):
+    """One joint. If it stalls, back it off a little and try again, up to STALL_RETRIES times."""
+    cid, gear, _cw = info(name)
+    sgn = 1 if direction == RAW_RISING[name] else -1
+    p0 = pos(cid)
+    tries = 0
+    while True:
+        try:
+            if tries:
+                print(f"  {label}: stalled (retry {tries} of {STALL_RETRIES}): backing off {BACKOFF_DEG} deg, "
+                      "then trying again", flush=True)
+                single_once(name, opposite(direction), deg_counts(gear, BACKOFF_DEG), speed, None, label + " back")
+            return single_once(name, direction, counts - (pos(cid) - p0) * sgn, speed, stop_when, label)
+        except Abort as e:
+            check_retry(e, tries)
+            tries += 1
+
+
+def single_once(name, direction, counts, speed, stop_when=None, label=""):
     cid, gear, cw = info(name)
     d = cw if direction == "cw" else cw ^ 0x80
     return run([dict(id=cid, gear=gear, dirbyte=d, speed=speed, counts=counts)], stop_when, label)
@@ -348,7 +421,7 @@ def goto_raw(name, target, speed, label):
 
 
 # Raw count direction per joint (from the 2026-12-21 runs).
-RAW_RISING = {"x": "ccw", "y": "cw", "z": "ccw", "a": "ccw"}
+RAW_RISING = {"x": "ccw", "y": "cw", "z": "ccw", "a": "ccw", "b": "cw", "c": "ccw"}
 
 
 def home_simple(name, approach, back, off_sign, off, speed, move_speed, search_deg, bit):
@@ -430,40 +503,42 @@ def home_wrist():
                          speed=speed, counts=cnt)], stop_when, label)
 
     def pair(c_dir, b_dir, deg, speed, stop_when, label):
-        """A paired B/C move. If C catches (stalls, or lags B), back C off 1 deg, bring C
-        alone level with B, and carry on (owner, 2026-12-22), up to 3 times."""
+        """A paired B/C move. If either motor stalls or lags, back it off, bring it alone
+        level with the other, and carry on, up to STALL_RETRIES times."""
         cnt = deg_counts(b_gear, deg)
-        sc = -1 if c_dir == "cw" else 1          # C cw = raw falling; B cw = raw rising
-        sb = 1 if b_dir == "cw" else -1
-        c0, b0 = pos(c_id), pos(b_id)
-        tries = 0
+        ids, dirs = {"c": c_id, "b": b_id}, {"c": c_dir, "b": b_dir}
+        p0 = {m: pos(i) for m, i in ids.items()}
+
+        def progress(m):
+            return (pos(ids[m]) - p0[m]) * (1 if dirs[m] == RAW_RISING[m] else -1)
+
+        def where():
+            return {i: pos(i) for i in ids.values()}
+
+        tries, stuck = 0, None
         while True:
-            pb = (pos(b_id) - b0) * sb
-            if cnt - pb < 50:
-                return None, {c_id: pos(c_id), b_id: pos(b_id)}
             try:
-                return pair_once(c_dir, b_dir, cnt - pb, speed, stop_when, label)
+                if stuck:
+                    other = "b" if stuck == "c" else "c"
+                    print(f"  {label}: {stuck.upper()} stalled (retry {tries} of {STALL_RETRIES}): backing "
+                          f"it off {BACKOFF_DEG} deg, then it alone level with {other.upper()}", flush=True)
+                    single_once(stuck, opposite(dirs[stuck]), deg_counts(b_gear, BACKOFF_DEG), speed,
+                                None, f"{label} {stuck.upper()} back")
+                    gap = progress(other) - progress(stuck)
+                    if gap > 20:
+                        r, _ = single_once(stuck, dirs[stuck], gap, speed, stop_when,
+                                           f"{label} {stuck.upper()} through")
+                        if r:
+                            return r, where()
+                    stuck = None
+                left = cnt - min(progress("b"), progress("c"))
+                if left < 50:
+                    return None, where()
+                return pair_once(c_dir, b_dir, left, speed, stop_when, label)
             except Abort as e:
-                msg = str(e)
-                pc, pb = (pos(c_id) - c0) * sc, (pos(b_id) - b0) * sb
-                caught = ("LAG" in msg or f"0x{c_id:02X} stalled" in msg) and pc < pb
-                if not caught or tries >= 3:
-                    raise
+                check_retry(e, tries)
                 tries += 1
-            print(f"  {label}: C caught (catch {tries} of 3 allowed): backing C off 1 deg, "
-                  f"then C alone to B", flush=True)
-            single("c", "ccw" if c_dir == "cw" else "cw", deg_counts(c_gear, 1.0), speed, None,
-                   label + " C back")
-            pc = (pos(c_id) - c0) * sc
-            if pb - pc > 20:
-                try:
-                    r, fin = single("c", c_dir, pb - pc, speed, stop_when, label + " C through")
-                except Abort as e:
-                    if "stalled" not in str(e) or tries >= 3:
-                        raise
-                    continue          # the next paired try lags at once and recovers again
-                if r:
-                    return r, {c_id: fin[c_id], b_id: pos(b_id)}
+                stuck = "c" if e.who == c_id else "b"
 
     # B's io byte: Dir low -> 0x01 (bit 1 cleared), En low -> 0x02 (bit 0 cleared).
     dir_trip = lambda ios: "Dir" if (ios.get(b_id, IDLE) & 0b10) == 0 else None
@@ -553,6 +628,8 @@ except Abort as e:
     stop_all()
     coils(ALL_IDS, False)
     print(f"*** ABORT: {e}\n    0xF7 and coils off sent to all joints.", flush=True)
+    if not e.commanded:
+        notify.robot_cannot_move(f"homing stopped: {e}")
     sys.exit(1)
 finally:
     bus.shutdown()
