@@ -35,6 +35,7 @@ import goto_xyz as g  # noqa: E402
 import motion  # noqa: E402
 
 IN = 0.0254
+LOG_FILE = os.path.expanduser("~/.arctos_goto.log")     # everything the log shows, with times
 ROW_COLUMNS = 8                 # slots in one tray row, along +y
 ROW_PITCH_IN = 30.7 / 25.4      # from slot to slot (Medic Alert Tray.3mf)
 MOVER = [sys.executable, "-u", os.path.join(PKG, "pick_place.py")]
@@ -193,6 +194,13 @@ class Panel:
 
     # --- helpers ------------------------------------------------------------
     def write(self, text):
+        try:
+            if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > 2_000_000:
+                os.replace(LOG_FILE, LOG_FILE + ".old")
+            with open(LOG_FILE, "a") as f:
+                f.write(f"{time.strftime('%m-%d %H:%M:%S')}  {text.rstrip()}\n")
+        except OSError:
+            pass                     # a full disk must not stop the app
         self.log.configure(state="normal")
         self.log.insert("end", text.rstrip() + "\n")
         self.log.see("end")

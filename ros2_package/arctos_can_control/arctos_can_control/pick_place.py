@@ -193,6 +193,7 @@ class Planner:
 
 def execute(steps):
     bus = can.interface.Bus(channel="can0", interface="socketcan")
+    planned_trim = s.roll_trim
     try:
         for kind, name, what, wait in steps:
             if kind == "mark":
@@ -206,6 +207,9 @@ def execute(steps):
                 time.sleep(wait)
             else:
                 live = s.read_all(bus, motion.query)
+                # The roll may have been zeroed at C's sensor since the plan was made.
+                turn = motion.roll_counts(s.roll_trim - planned_trim)
+                what = dict(what, b=what["b"] + turn, c=what["c"] + turn)
                 motion.move_together(bus, {k: what[k] - live[k] for k in what}, label=f"  {name}: ")
         return s.read_all(bus, motion.query)
     except (s.Unsafe, motion.MoveError) as e:

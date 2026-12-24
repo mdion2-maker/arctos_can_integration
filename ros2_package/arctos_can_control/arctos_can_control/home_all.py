@@ -574,6 +574,7 @@ def home_wrist():
         raise Abort("wrist: no roll sensor within 160 deg (about one gripper turn) -- not zeroing")
     print(f"  wrist: roll sensor tripped at C {fin[c_id]}, B {fin[b_id]}; zeroing B and C")
     set_zero([b_id, c_id])
+    safety.set_roll_trim(0.0)
     pair("cw", "ccw", ROLL_PARK_DEG, 20, None, "wrist park")
     # The raw tilt zero is 15 deg above level (arm_safety.TILT_OFFSET_DEG, owner 2026-12-22);
     # finish level: C cw + B cw is tilt down.

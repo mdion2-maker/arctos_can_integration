@@ -61,7 +61,7 @@ LIFT_CLEAR_M = 5.0 * 0.0254                # above the table: lower starts lift 
 LIFT_DRIFT_M = 0.1 * 0.0254                # how far the lift may stray sideways
 # Extra turn for "fingers along x / y", degrees clockwise seen from above, because the real
 # fingers sat that far off the axis (owner, 2026-12-24). Check it again after re-homing the wrist.
-FINGER_TURN_CW_DEG = 2.0
+FINGER_TURN_CW_DEG = -2.0     # minus = counter-clockwise (tried +2: wrong way)
 # Planned poses stay this far inside the soft limits. A pose right on a limit passes the plan
 # but can be refused as the move starts, a hair over (Z at +37.0, 2026-12-24).
 LIMIT_INSET_DEG = 0.5

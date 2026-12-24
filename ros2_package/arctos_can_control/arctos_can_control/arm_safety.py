@@ -134,11 +134,36 @@ def cpd(m):
     return GEAR[m] * CPR / 360.0
 
 
+# Where C's roll sensor last tripped, in real gripper degrees on the motors' own count. Roll is
+# measured from there: the wrist belts let it drift from trip to trip (owner, 2026-12-24).
+# motion.py updates it on each pass; homing the wrist sets it to 0. In a file, because the
+# go-to app and its movers are separate programs.
+TRIM_FILE = os.path.expanduser("~/.arctos_roll_trim.json")
+roll_trim = 0.0
+
+
+def load_roll_trim():
+    global roll_trim
+    try:
+        with open(TRIM_FILE) as f:
+            roll_trim = float(json.load(f)["deg"])
+    except (OSError, ValueError, KeyError, TypeError):
+        roll_trim = 0.0
+
+
+def set_roll_trim(deg):
+    global roll_trim
+    with open(TRIM_FILE + ".tmp", "w") as f:
+        json.dump({"deg": round(deg, 3), "time": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+    os.replace(TRIM_FILE + ".tmp", TRIM_FILE)
+    roll_trim = deg
+
+
 def raw_to_q(raw):
     """raw: {x..c: counts} -> {x,y,z,a,tilt,roll: URDF joint degrees}."""
     q = {m: SIGN[m] * raw[m] / cpd(m) for m in ("x", "y", "z", "a")}
     q["tilt"] = SIGN["tilt"] * (raw["b"] - raw["c"]) / 2 / cpd("b") * TILT_PER_SCALE_DEG + TILT_OFFSET_DEG
-    q["roll"] = SIGN["roll"] * (raw["b"] + raw["c"]) / 2 / cpd("b") * ROLL_PER_SCALE_DEG
+    q["roll"] = SIGN["roll"] * (raw["b"] + raw["c"]) / 2 / cpd("b") * ROLL_PER_SCALE_DEG - roll_trim
     return q
 
 
@@ -480,6 +505,7 @@ def model():
 # --- trusted positions ------------------------------------------------------------
 def read_all(bus, query):
     """query(bus, id, op) -> value; returns {motor: raw} or raises Unsafe."""
+    load_roll_trim()             # another program may have zeroed the roll since
     raw = {}
     for m, i in IDS.items():
         v = None

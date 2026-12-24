@@ -59,34 +59,43 @@ X_FAST_MIN_DEG = 20.0
 
 # Wrist self-check (owner, 2026-12-24). C's input trips once per gripper turn. Homing sets
 # roll 0 where it trips with the roll RISING, so every later rising pass must trip near 0; if
-# not, a wrist belt has skipped, which the motors' encoders cannot see. Falling passes meet the
+# not, the wrist has drifted, which the motors' encoders cannot see. Up to WRIST_CHECK_DEG the
+# roll is zeroed again there (arm_safety.roll_trim) and the gripper straightened; more than
+# that is a skipped belt, which puts the tilt out too, so the run stops. Falling passes meet the
 # magnet's other edges, whose place is not calibrated yet: they are printed, not judged.
 WRIST_CHECK_DEG = 4.0        # real gripper degrees; homing itself repeats to about 1
+WRIST_FIX_DEG = 0.5          # straighten the gripper at once if it is off by this much
 
 
 def _roll(b, c):
-    """Real gripper roll in degrees from the sensor zero."""
-    return (b + c) / 2 / s.cpd("b") * s.ROLL_PER_SCALE_DEG
+    """Real gripper roll in degrees from where C's sensor last tripped."""
+    return (b + c) / 2 / s.cpd("b") * s.ROLL_PER_SCALE_DEG - s.roll_trim
+
+
+def roll_counts(deg):
+    """Counts to add to both B and C to turn the gripper by deg (real)."""
+    return deg / s.ROLL_PER_SCALE_DEG * s.cpd("b")
 
 
 def wrist_check(first, last, edges):
-    """edges: [(roll, tripped)] seen from roll first to last. -> (text or None, problem or None)"""
+    """edges: [(roll, tripped)] seen from roll first to last, all from the present zero.
+    -> (text or None, problem or None, how far off the zero is or None)"""
     if last > first:
         trips = [e for e, on in edges if on]
         if trips:
             off = min(trips, key=abs)
             text = f"wrist check: C's sensor tripped {off:+.1f} deg from where it should"
             if abs(off) <= WRIST_CHECK_DEG:
-                return text + " (OK)", None
+                return text + ": zeroed there", None, off
             return text, (f"the gripper's turn is about {abs(off):.0f} deg off (C's sensor): a wrist belt has probably "
-                          "skipped, so its tilt may be off too. Check the belts, then Re-Home")
+                          "skipped, so its tilt may be off too. Check the belts, then Re-Home"), None
         if first < -10 and last > 10:
             return None, ("the gripper turned past C's sensor without tripping it: a wrist belt has probably skipped, "
-                          "or the sensor is not reading. Check them, then Re-Home")
+                          "or the sensor is not reading. Check them, then Re-Home"), None
     elif edges:
         return "wrist check: turning back, C's sensor changed at " + ", ".join(
-            f"{e:+.1f} ({'on' if on else 'off'})" for e, on in edges) + " deg (not judged)", None
-    return None, None
+            f"{e:+.1f} ({'on' if on else 'off'})" for e, on in edges) + " deg (not judged)", None, None
+    return None, None, None
 
 
 class MoveError(Exception):
@@ -176,14 +185,22 @@ def move_together(bus, deltas, allow_untrusted=False, verbose=True, label=""):
     and the move is finished (up to STALL_RETRIES stalls in all). If the arm still cannot
     move, notify.robot_cannot_move is called before the error is raised."""
     try:
-        return _move_with_retries(bus, deltas, allow_untrusted, verbose, label)
+        trim = s.roll_trim
+        took = _move_with_retries(bus, deltas, allow_untrusted, verbose, label)
+        off = s.roll_trim - trim
+        if abs(off) >= WRIST_FIX_DEG and not allow_untrusted:     # the roll was zeroed on the way
+            print(f"{label}straightening the gripper by {off:+.1f} deg", flush=True)
+            time.sleep(0.3)
+            _move_with_retries(bus, {"b": roll_counts(off), "c": roll_counts(off)}, False, verbose,
+                               label + "  straighten: ", check_wrist=False)
+        return took
     except (s.Unsafe, MoveError) as e:
         if not getattr(e, "commanded", False):
             notify.robot_cannot_move(str(e))
         raise
 
 
-def _move_with_retries(bus, deltas, allow_untrusted, verbose, label):
+def _move_with_retries(bus, deltas, allow_untrusted, verbose, label, check_wrist=True):
     deltas = {m: int(round(d)) for m, d in deltas.items() if abs(d) >= 20}
     if not deltas:
         return None
@@ -211,7 +228,7 @@ def _move_with_retries(bus, deltas, allow_untrusted, verbose, label):
                            f"{label}  {name} through: ")
                 stuck = None
             now = s.read_all(bus, query)
-            _move_once(bus, {m: target[m] - now[m] for m in target}, allow_untrusted, verbose, label)
+            _move_once(bus, {m: target[m] - now[m] for m in target}, allow_untrusted, verbose, label, check_wrist)
             return time.time() - t_start
         except MoveError as e:
             if e.motor is None:
@@ -227,7 +244,7 @@ def _move_with_retries(bus, deltas, allow_untrusted, verbose, label):
             stuck = e.motor
 
 
-def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
+def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label="", check_wrist=True):
     deltas = {m: int(round(d)) for m, d in deltas.items() if abs(d) >= 20}
     if not deltas:
         return None
@@ -309,7 +326,7 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
                                   (p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF])
         t0 = time.time()
         n = 0
-        wrist = trusted and {"b", "c"} <= set(mot)
+        wrist = trusted and check_wrist and {"b", "c"} <= set(mot)
         roll_was = _roll(raw0["b"], raw0["c"])
         on_was, edges = None, []
         while stopped["why"] is None:
@@ -406,9 +423,11 @@ def _move_once(bus, deltas, allow_untrusted=False, verbose=True, label=""):
         raise MoveError(stopped["why"], stopped["motor"], {m: mm["last"] for m, mm in mot.items()},
                         stopped["commanded"])
     if wrist:
-        text, problem = wrist_check(_roll(raw0["b"], raw0["c"]), _roll(mot["b"]["last"], mot["c"]["last"]), edges)
+        text, problem, off = wrist_check(_roll(raw0["b"], raw0["c"]), _roll(mot["b"]["last"], mot["c"]["last"]), edges)
         if text:
             print(f"{label}{text}", flush=True)
+        if off is not None:
+            s.set_roll_trim(s.roll_trim + off)
         if problem:                      # the move itself is finished: stop before the next one
             raise MoveError(problem)
     return elapsed
