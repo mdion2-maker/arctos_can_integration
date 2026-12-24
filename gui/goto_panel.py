@@ -35,6 +35,8 @@ import goto_xyz as g  # noqa: E402
 import motion  # noqa: E402
 
 IN = 0.0254
+ROW_COLUMNS = 8                 # slots in one tray row, along +y
+ROW_PITCH_IN = 30.7 / 25.4      # from slot to slot (Medic Alert Tray.3mf)
 MOVER = [sys.executable, "-u", os.path.join(PKG, "pick_place.py")]
 TABLE_Z = s.SURFACE_BELOW_BASE_M / IN      # table height in the base frame, inches (-1.75)
 
@@ -45,6 +47,7 @@ class Panel:
         root.title("Arctos Go-To")
         self.proc = self.spare = None
         self.trusted_start = False
+        self.row = None              # Practice Row: {"col", "pick", "place", "done"} while it runs
         self.homed_run = False
         self.then = None             # (command, what): run next if this one succeeds
         self.lines = queue.Queue()
@@ -68,7 +71,7 @@ class Panel:
                                 fill=look.TITLE_BROWN, font=("sans-serif", 9))
 
         def leaf(text, command):
-            return look.LeafButton(self.canvas, 145, 106, length=190, width=56, stem_len=14, text=text,
+            return look.LeafButton(self.canvas, 145, 106, length=190, width=60, stem_len=14, text=text,
                                    command=command, angle_deg=90, font=look.BUTTON_FONT)
 
         self.go_btn = leaf("Go", self.go)
@@ -79,11 +82,9 @@ class Panel:
         self.rehome_btn = leaf("Re-Home (sensors)", self.rehome)
         self.open_btn = leaf("Open Gripper", lambda: self.grip("open"))
         self.close_btn = leaf("Close Gripper", lambda: self.grip("close"))
-        self.pick_btn = leaf("Pick + Ready", lambda: self.pick_place(pick=True))
-        self.place_btn = leaf("Place + Ready", lambda: self.pick_place(place=True))
-        self.both_btn = leaf("Pick + Place", lambda: self.pick_place(pick=True, place=True))
-        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.ready_btn, self.home_btn, self.rehome_btn, self.pick_btn,
-                       self.place_btn, self.both_btn, self.open_btn, self.close_btn]
+        self.both_btn = leaf("Pick + Place", self.pick_place)
+        self.row_btn = leaf("Practice Row", self.practice_row)
+        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.ready_btn, self.home_btn, self.rehome_btn, self.both_btn, self.row_btn, self.open_btn, self.close_btn]
         self.credit = self.canvas.create_text(0, 0, anchor="se", text="Photo by Annie Spratt on Unsplash",
                                               fill=look.TEXT_CREAM, font=("sans-serif", 8))
 
@@ -278,21 +279,56 @@ class Panel:
         if t:
             self.move(["--go", *t] + (["--dry-run"] if dry else []), "planning" if dry else "moving to the target")
 
-    def pick_place(self, pick=False, place=False):
-        # Place + Ready sets down at "Place at"; it assumes the gripper already holds the piece.
-        args = []
-        if pick:
-            t = self.spot(self.vars, self.align, "Pick")
-            if t is None:
+    def pick_place(self):
+        """Pick at the target, set down at "Place at", back to Ready."""
+        pick = self.spot(self.vars, self.align, "Pick")
+        place = self.spot(self.place_vars, self.place_align, "Place")
+        if pick and place:
+            self.move(["--pick", *pick, "--place", *place], "picking and placing")
+
+    def practice_row(self):
+        """Pick each slot of a tray row and set it down at "Place at", one at a time, asking
+        before each. "Target / pick" is column 1; the others follow along +y."""
+        if self.proc is not None or self.row is not None:
+            return
+        pick = self.spot(self.vars, self.align, "Column 1")
+        place = self.spot(self.place_vars, self.place_align, "Place")
+        if pick and place:
+            self.row = {"col": 0, "pick": pick, "place": place, "done": []}
+            self.next_column()
+
+    def next_column(self):
+        while self.row is not None and self.proc is None:
+            row = self.row
+            row["col"] += 1
+            n = row["col"]
+            if n > ROW_COLUMNS:
+                self.end_row("Row finished")
                 return
-            args += ["--pick", *t]
-        if place:
-            t = self.spot(self.place_vars, self.place_align, "Place")
-            if t is None:
+            x, y, z, axis = row["pick"]
+            y = f"{float(y) + (n - 1) * ROW_PITCH_IN:.3f}"
+            px, py, pz, paxis = row["place"]
+            go = messagebox.askyesnocancel(
+                "Practice Row", f"Column {n} of {ROW_COLUMNS}\n\nPick at X {float(x):.2f}  Y {float(y):.2f}, "
+                f"{float(z) - TABLE_Z:.2f} in above the table.\nThen place at X {float(px):.2f}  Y {float(py):.2f}, "
+                f"{float(pz) - TABLE_Z:.2f} in above the table, where the GRIPPER OPENS and lets go.\n\n"
+                "Is the place spot clear, with something there to take the piece?\n\n"
+                f"Yes: do column {n}      No: skip it      Cancel: stop the row", default="cancel")
+            if self.row is not row:          # STOP was pressed meanwhile
                 return
-            args += ["--place", *t]
-        self.move(args, "picking and placing" if pick and place else "picking, then to Ready" if pick
-                  else "placing, then to Ready")
+            if go is None:
+                self.end_row("Row stopped")
+                return
+            if go:
+                self.write(f"Practice Row: column {n} of {ROW_COLUMNS}")
+                self.move(["--pick", x, y, z, axis, "--place", *row["place"]], f"column {n}: picking and placing")
+                return
+            self.write(f"Practice Row: column {n} skipped")
+
+    def end_row(self, why):
+        done = ", ".join(map(str, self.row["done"])) or "none"
+        self.write(f"{why}. Columns run: {done}.")
+        self.row = None
 
     def ready(self):
         self.move(["--ready"], "moving to Ready")
@@ -338,7 +374,7 @@ class Panel:
             time.sleep(0.02)
 
     def stop(self):
-        self.then = None
+        self.then = self.row = None
         self.stop_joints()
         if self.proc is not None and self.proc.poll() is None:
             try:
@@ -431,6 +467,12 @@ class Panel:
                         self.write("Homed. Check by eye that the upper arm is upright and the wrist level: "
                                    "a slipped joint can be wrong with no error.")
                     self.load_spare()
+                    if self.row is not None:
+                        if rc == 0:
+                            self.row["done"].append(self.row["col"])
+                            self.root.after(300, self.next_column)
+                        else:
+                            self.end_row(f"Row stopped: column {self.row['col']} did not finish")
                 else:
                     self.write(line)
         except queue.Empty:

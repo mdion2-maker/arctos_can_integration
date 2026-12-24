@@ -59,6 +59,9 @@ IK_KEYS = ["x", "y", "z", "a", "tilt"]
 ALL_KEYS = IK_KEYS + ["roll"]
 LIFT_CLEAR_M = 5.0 * 0.0254                # above the table: lower starts lift to here first
 LIFT_DRIFT_M = 0.1 * 0.0254                # how far the lift may stray sideways
+# Extra turn for "fingers along x / y", degrees clockwise seen from above, because the real
+# fingers sat that far off the axis (owner, 2026-12-24). Check it again after re-homing the wrist.
+FINGER_TURN_CW_DEG = 2.0
 HOME_ROLL = -5.0 * s.ROLL_PER_SCALE_DEG    # where home_all parks the roll
 HOLD = {"y", "z", "a", "tilt"}             # gravity-loaded: leave coils on
 SPEED = {"x": 10, "y": 20, "z": 10, "a": 10, "tilt": 10}
@@ -105,9 +108,15 @@ class Tip:
         """Unit vector along the line between the two fingers, base frame."""
         return self.m.link_tfs(q)["Link_6_1"][:3, :3] @ self.jaw_local
 
+    @staticmethod
+    def finger_line(axis):
+        """Where the model's finger line must point for the real one to lie along x or y."""
+        a = math.radians((0.0 if axis == "x" else 90.0) - FINGER_TURN_CW_DEG)
+        return np.array([math.cos(a), math.sin(a), 0.0])
+
     def align_error_deg(self, q, axis):
-        """Angle between the fingers' line and the base's x or y axis (either way round)."""
-        return math.degrees(math.acos(min(1.0, abs(self.jaw_axis(q)["xy".index(axis)]))))
+        """Angle between the fingers' line and finger_line(axis) (either way round)."""
+        return math.degrees(math.acos(min(1.0, abs(self.jaw_axis(q) @ self.finger_line(axis)))))
 
     def down_error_deg(self, q):
         return math.degrees(math.acos(max(-1.0, min(1.0, -self.pointing(q)[2]))))
@@ -157,11 +166,12 @@ def align(m, tip, target, q0, qt, axis):
     fingers look the same half a turn round, so the smaller safe roll move is taken."""
     lo = np.array([s.SOFT_LIMITS[k][0] for k in ALL_KEYS])
     hi = np.array([s.SOFT_LIMITS[k][1] for k in ALL_KEYS])
-    other = 1 - "xy".index(axis)
+    line = tip.finger_line(axis)
+    across = np.array([-line[1], line[0], 0.0])
 
     def f(v):
         q = dict(zip(ALL_KEYS, v))
-        return np.r_[(tip(q) - target) * 10, tip.pointing(q)[:2], tip.jaw_axis(q)[other]]
+        return np.r_[(tip(q) - target) * 10, tip.pointing(q)[:2], tip.jaw_axis(q) @ across]
 
     found = []
     for r0 in range(-165, 166, 30):
@@ -171,7 +181,10 @@ def align(m, tip, target, q0, qt, axis):
         err = float(np.linalg.norm(tip(q) - target))
         if err > 0.002 or tip.down_error_deg(q) > 2.0 or tip.align_error_deg(q, axis) > 1.0:
             continue
-        found.append((sum(abs(q[k] - q0[k]) * (0.3 if k == "x" else 1) for k in ALL_KEYS), q, err))
+        # Least travel, but prefer the wrist near its middle: otherwise it ends up far round
+        # and has a long way to turn back (column 1, 2026-12-24: 154 deg).
+        found.append((sum(abs(q[k] - q0[k]) * (0.3 if k == "x" else 1) for k in ALL_KEYS)
+                      + 0.25 * abs(q["roll"]), q, err))
     for t, q, err in sorted(found, key=lambda e: e[0]):
         if not m.problems(q):
             return t, q, err
