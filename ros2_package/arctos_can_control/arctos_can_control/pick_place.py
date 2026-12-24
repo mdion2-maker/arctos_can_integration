@@ -6,7 +6,7 @@
     python3 pick_place.py --place X Y Z y                    # set down what it holds, back to Ready
     python3 pick_place.py --pick X Y Z x --place X Y Z y     # pick here, set down there, Ready
     python3 pick_place.py --ready                            # the Ready pose
-    python3 pick_place.py --home                             # the zeros
+    python3 pick_place.py --home                             # the zeros, then open the gripper
     ... --dry-run                                            # plan, check and time it; move nothing
 
 Inches, base frame (z too); the last letter is the axis the fingers line up along.
@@ -241,6 +241,7 @@ def main(argv):
         mark("to Ready")
     if a.home:
         p.pose("home (zeros)", HOME)
+        p.grip("open", pick.OPEN, 0.0)       # always open at home (owner, 2026-12-24); not at Ready
         mark("home")
     print(f"plan: {', '.join(parts)}  ({sum(e[0] == 'move' for e in p.steps)} moves, all joints together; "
           f"planned in {time.time() - clock['t']:.1f} s)", flush=True)

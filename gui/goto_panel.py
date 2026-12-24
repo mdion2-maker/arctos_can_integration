@@ -45,6 +45,8 @@ class Panel:
         root.title("Arctos Go-To")
         self.proc = self.spare = None
         self.trusted_start = False
+        self.homed_run = False
+        self.then = None             # (command, what): run next if this one succeeds
         self.lines = queue.Queue()
         self.bus = can.interface.Bus(channel="can0", interface="socketcan")
         self.model = s.model()
@@ -66,7 +68,7 @@ class Panel:
                                 fill=look.TITLE_BROWN, font=("sans-serif", 9))
 
         def leaf(text, command):
-            return look.LeafButton(self.canvas, 145, 106, length=190, width=64, stem_len=14, text=text,
+            return look.LeafButton(self.canvas, 145, 106, length=190, width=56, stem_len=14, text=text,
                                    command=command, angle_deg=90, font=look.BUTTON_FONT)
 
         self.go_btn = leaf("Go", self.go)
@@ -74,12 +76,13 @@ class Panel:
         self.cur_btn = leaf("Use Current", self.fill_current)
         self.ready_btn = leaf("Ready", self.ready)
         self.home_btn = leaf("Home (zeros)", self.home)
+        self.rehome_btn = leaf("Re-Home (sensors)", self.rehome)
         self.open_btn = leaf("Open Gripper", lambda: self.grip("open"))
         self.close_btn = leaf("Close Gripper", lambda: self.grip("close"))
         self.pick_btn = leaf("Pick + Ready", lambda: self.pick_place(pick=True))
         self.place_btn = leaf("Place + Ready", lambda: self.pick_place(place=True))
         self.both_btn = leaf("Pick + Place", lambda: self.pick_place(pick=True, place=True))
-        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.ready_btn, self.home_btn, self.pick_btn,
+        self.leaves = [self.go_btn, self.dry_btn, self.cur_btn, self.ready_btn, self.home_btn, self.rehome_btn, self.pick_btn,
                        self.place_btn, self.both_btn, self.open_btn, self.close_btn]
         self.credit = self.canvas.create_text(0, 0, anchor="se", text="Photo by Annie Spratt on Unsplash",
                                               fill=look.TEXT_CREAM, font=("sans-serif", 8))
@@ -107,6 +110,12 @@ class Panel:
         self.tip_lbl = line(1, ("monospace", 12, "bold"))
         self.q_lbl = line(2, ("monospace", 9))
         self.trust_lbl = line(3, look.SMALL_BUTTON_FONT)
+        # Only shown while the positions are not trusted.
+        self.trust_btn = tk.Button(self.top, text="Trust Position", command=self.trust_position,
+                                   bg=look.LEAF_GREEN, fg="white", activebackground=look.LEAF_GREEN_LIGHT,
+                                   activeforeground="white", relief="flat", font=look.SMALL_BUTTON_FONT)
+        self.trust_btn.grid(row=3, column=1, sticky="e")
+        self.trust_btn.grid_remove()
         self.status = line(4, look.SMALL_BUTTON_FONT, look.LEAF_GREEN_DARK)
         self.status.configure(text="Ready.")
         self.top_win = self.canvas.create_window(0, 0, anchor="nw", window=self.top)
@@ -218,13 +227,14 @@ class Panel:
     def move(self, args, what):
         self.run([*MOVER, *args], what, args)
 
-    def run(self, cmd, what, move_args=None):
+    def run(self, cmd, what, move_args=None, homing=False):
         if self.proc is not None:
             return
         self.write("$ " + (" ".join(os.path.basename(c) if c.endswith(".py") else c for c in cmd[2:])
                            if "-c" not in cmd else what))
         raw = self.read_raw()
-        self.trusted_start = raw is not None and s.trust_problem(raw) is None
+        # Homing changes the zeros part-way, so a STOP then must not keep the position.
+        self.trusted_start = not homing and raw is not None and s.trust_problem(raw) is None
         if move_args is not None and self.spare is not None and self.spare.poll() is None:
             try:
                 self.spare.stdin.write(json.dumps(move_args) + "\n")
@@ -236,6 +246,7 @@ class Panel:
         if self.proc is None:
             self.proc = subprocess.Popen(cmd, cwd=PKG, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                          text=True, bufsize=1, start_new_session=True)
+        self.homed_run = homing
         self.busy(True, what)
 
         def reader(p):
@@ -289,6 +300,30 @@ class Panel:
     def home(self):
         self.move(["--home"], "moving home")
 
+    def rehome(self):
+        """Find every joint's zero again with its sensor."""
+        if self.proc is not None:
+            return
+        raw = self.read_raw()
+        if raw is None:
+            messagebox.showerror("Re-Home", "Not every joint answers. Check the 24 V power.")
+            return
+        script = lambda name: [sys.executable, "-u", os.path.join(PKG, name), "--yes"]
+        if s.trust_problem(raw) is None:
+            if messagebox.askokcancel(
+                    "Re-Home", "The arm goes to its zeros, OPENS THE GRIPPER, and then all joints find their sensors "
+                    "at once (about 3 to 4 minutes).\n\nTake any piece out of the gripper first, keep clear, and "
+                    "stay by the 24 V switch: homing has no collision checks.", icon="warning", default="cancel"):
+                self.move(["--home"], "moving home, then re-homing")
+                self.then = (script("home_fast.py"), "re-homing with the sensors")
+        elif messagebox.askokcancel(
+                "Re-Home", "The position is not trusted, so the joints find their sensors one at a time "
+                "(about 10 minutes), with NO collision checks.\n\nOnly continue if the arm is roughly at its home "
+                "pose: upper arm upright, forearm level, facing forward, wrist level, nothing in the way. If it is "
+                "not, press Cancel. If the arm really is where the app shows it, use Trust Position and then "
+                "Home (zeros) instead.\n\nStay by the 24 V switch.", icon="warning", default="cancel"):
+            self.run(script("home_all.py"), "re-homing with the sensors", homing=True)
+
     def grip(self, what):
         code = ("import sys, pick\n"
                 "a = pick.gripper(pick.OPEN if sys.argv[1] == 'open' else pick.CLOSE)\n"
@@ -303,6 +338,7 @@ class Panel:
             time.sleep(0.02)
 
     def stop(self):
+        self.then = None
         self.stop_joints()
         if self.proc is not None and self.proc.poll() is None:
             try:
@@ -328,9 +364,48 @@ class Panel:
         else:
             self.write("Position not kept (a joint is still moving or not answering): press STOP again, or re-home.")
 
+    def trust_position(self):
+        """Accept the live positions, after the person at the arm confirms them."""
+        if self.proc is not None:
+            return
+        raw = self.read_raw()
+        time.sleep(0.3)
+        again = self.read_raw()
+        if raw is None or again is None:
+            messagebox.showerror("Trust Position", "Not every joint answers. Check the 24 V power.")
+            return
+        if any(abs(raw[k] - again[k]) >= 0.3 * s.cpd(k) for k in raw):
+            messagebox.showerror("Trust Position", "A joint is still moving. Press STOP, then try again.")
+            return
+        # A driver that lost power counts from 0 again: its position means nothing now.
+        old = (s.load_state() or {}).get("raw", {})
+        reset = [k.upper() for k in raw if abs(raw[k]) < 0.1 * s.cpd(k)
+                 and (k not in old or abs(old[k]) > 1.0 * s.cpd(k))]
+        if reset:
+            messagebox.showerror("Trust Position", f"{', '.join(reset)} reads zero, so it has probably lost power "
+                                 "since the last move. Use Re-Home.")
+            self.write(f"Not trusted: {', '.join(reset)} probably lost power. Use Re-Home.")
+            return
+        q = s.raw_to_q(again)
+        p = self.tip(q) / IN
+        if messagebox.askyesno(
+                "Trust Position", "The app believes the arm is here:\n\n"
+                f"Fingertips:  X {p[0]:.1f}   Y {p[1]:.1f}   {p[2] - TABLE_Z:.1f} in above the table\n"
+                f"Base turned:  {q['x']:.0f} deg\nUpper arm:  {q['y']:.0f} deg from upright\n\n"
+                "Does the real arm match, and has nobody moved it by hand?\n\n"
+                "If you say Yes and it does not match, the arm can hit the table or itself.",
+                icon="warning", default="no"):
+            s.record(again, "trusted by hand in the go-to app")
+            self.write("Position trusted: you can move again from here.")
+        else:
+            self.write("Position not trusted. If it does not match, use Re-Home.")
+
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
             self.stop()
+            if self.trusted_start:       # stop() saves it later, but this window is about to go
+                time.sleep(0.7)
+                self.keep_position()
         if self.spare is not None and self.spare.poll() is None:
             self.spare.kill()            # it is only waiting: nothing is moving
         self.bus.shutdown()
@@ -346,6 +421,15 @@ class Panel:
                     self.write(f"(finished, exit {rc})\n")
                     self.proc = None
                     self.busy(False)
+                    then, self.then = self.then, None
+                    if then and rc == 0:
+                        self.run(*then, homing=True)
+                        continue         # no spare now: loading one would slow the homing
+                    if then:
+                        self.write("Re-homing was not started, because the move home did not finish.")
+                    if self.homed_run and rc == 0:
+                        self.write("Homed. Check by eye that the upper arm is upright and the wrist level: "
+                                   "a slipped joint can be wrong with no error.")
                     self.load_spare()
                 else:
                     self.write(line)
@@ -364,12 +448,14 @@ class Panel:
             self.tip_lbl.configure(text=f"tip:  x {p[0]:+7.2f}   y {p[1]:+7.2f}   z {p[2] - TABLE_Z:+7.2f} in above table")
             self.q_lbl.configure(text="joints: " + "  ".join(f"{k} {v:+.1f}" for k, v in q.items()))
             why = s.trust_problem(raw)
-            self.trust_lbl.configure(text="positions trusted" if why is None else "NOT trusted: re-home or accept",
+            self.trust_lbl.configure(text="positions trusted" if why is None else "NOT trusted: press Trust Position, or re-home",
                                      fg="#2e7d32" if why is None else "#c62828")
+            (self.trust_btn.grid_remove if why is None else self.trust_btn.grid)()
         else:
             self.tip_lbl.configure(text="tip: no reply from the drivers")
             self.q_lbl.configure(text="")
             self.trust_lbl.configure(text="position unknown", fg="#c62828")
+            self.trust_btn.grid_remove()
         self.root.after(500, self.poll)
 
 
